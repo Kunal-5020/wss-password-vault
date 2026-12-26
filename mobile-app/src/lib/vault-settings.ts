@@ -5,25 +5,17 @@ export type AutoLockTimeout = 0 | 60 | 300 | -1;
 export type VaultBackgroundTheme = 'AURORA' | 'CONSTELLATION' | 'PRISM' | 'OBSIDIAN';
 
 export interface VaultSettings {
-  biometricsEnabled: boolean;
-  biometricsPrompted: boolean;
   autoLockSeconds: AutoLockTimeout;
   clipboardClearEnabled: boolean;
-  analyticsEnabled: boolean;
-  lastSyncedAt: string | null;
   backgroundTheme: VaultBackgroundTheme;
   colorScheme: VaultColorScheme;
 }
 
-const SETTINGS_KEY = 'wss_vault_user_settings_v1';
+const SETTINGS_KEY = 'zerokeep_user_settings_v1';
 
 export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
-  biometricsEnabled: false,
-  biometricsPrompted: false,
-  autoLockSeconds: 60,
+  autoLockSeconds: 0,
   clipboardClearEnabled: true,
-  analyticsEnabled: true,
-  lastSyncedAt: null,
   backgroundTheme: 'AURORA',
   colorScheme: 'DARK',
 };

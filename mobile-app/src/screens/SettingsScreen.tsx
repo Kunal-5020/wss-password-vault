@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
 import {
   Alert,
-  Linking,
   Modal,
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import type { MobileStorageMode, MobileVaultSession } from '../lib/mobile-vault-storage';
+import type {
+  AppLockMode,
+  LocalVaultProfile,
+  MobileVaultSession,
+} from '../lib/mobile-vault-storage';
 import type { AutoLockTimeout, VaultBackgroundTheme, VaultSettings } from '../lib/vault-settings';
 import {
   WSS_RADIUS,
@@ -30,24 +32,25 @@ import {
 
 interface SettingsScreenProps {
   session: MobileVaultSession;
+  profile: LocalVaultProfile;
   settings: VaultSettings;
-  mpinEnabled: boolean;
+  biometricsAvailable: boolean;
   onUpdateSettings: (patch: Partial<VaultSettings>) => Promise<void>;
   onUpdateProfileName: (name: string) => Promise<void>;
-  onOpenMpinSetup: () => void;
-  onRotateMasterPassword: (newPassword: string) => Promise<void>;
-  onToggleBiometrics: (enabled: boolean) => Promise<void>;
-  onSwitchMode: (target: MobileStorageMode) => Promise<void>;
-  onSyncNow: () => Promise<void>;
-  onExportEncrypted: () => Promise<void>;
+  onUpdateLock: (params: {
+    lockMode: AppLockMode;
+    appPassword?: string;
+    biometricsEnabled?: boolean;
+    alwaysLock?: boolean;
+  }) => Promise<void>;
+  onOpenExport: () => void;
+  onOpenImport: () => void;
   onLockVault: () => void;
-  onSignOut: () => Promise<void>;
-  onDeleteAccount: () => Promise<void>;
-  onSubmitSuggestion: (message: string) => Promise<void>;
+  onResetAllData: () => Promise<void>;
 }
 
 const TIMEOUT_OPTIONS: Array<{ label: string; value: AutoLockTimeout }> = [
-  { label: 'Immediate', value: 0 },
+  { label: 'Always', value: 0 },
   { label: '1 min', value: 60 },
   { label: '5 min', value: 300 },
   { label: 'Never', value: -1 },
@@ -92,47 +95,28 @@ const BACKDROP_OPTIONS: Array<{
 
 export function SettingsScreen({
   session,
+  profile,
   settings,
-  mpinEnabled,
+  biometricsAvailable,
   onUpdateSettings,
   onUpdateProfileName,
-  onOpenMpinSetup,
-  onRotateMasterPassword,
-  onToggleBiometrics,
-  onSwitchMode,
-  onSyncNow,
-  onExportEncrypted,
+  onUpdateLock,
+  onOpenExport,
+  onOpenImport,
   onLockVault,
-  onSignOut,
-  onDeleteAccount,
-  onSubmitSuggestion,
+  onResetAllData,
 }: SettingsScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
-  const [syncing, setSyncing] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
-  const [draftName, setDraftName] = useState(session.displayName ?? '');
+  const [draftName, setDraftName] = useState(session.displayName);
 
-  const [showRotateModal, setShowRotateModal] = useState(false);
-  const [newMasterPw, setNewMasterPw] = useState('');
-  const [confirmMasterPw, setConfirmMasterPw] = useState('');
-  const [rotating, setRotating] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [newLockPw, setNewLockPw] = useState('');
+  const [confirmLockPw, setConfirmLockPw] = useState('');
+  const [savingLock, setSavingLock] = useState(false);
 
-  const [showSuggestionModal, setShowSuggestionModal] = useState(false);
-  const [suggestionText, setSuggestionText] = useState('');
-  const [sendingSuggestion, setSendingSuggestion] = useState(false);
-
-  const initials = (session.displayName || session.email).slice(0, 2).toUpperCase();
-
-  async function handleSyncPress() {
-    if (syncing) return;
-    setSyncing(true);
-    try {
-      await onSyncNow();
-    } finally {
-      setSyncing(false);
-    }
-  }
+  const initials = (session.displayName || 'Z').slice(0, 2).toUpperCase();
 
   async function handleSaveName() {
     if (!draftName.trim()) return;
@@ -141,65 +125,59 @@ export function SettingsScreen({
     setShowProfileModal(false);
   }
 
-  async function handleRotateSubmit() {
-    if (newMasterPw.length < 8) {
-      Alert.alert('Password Too Short', 'New Master Password must be at least 8 characters.');
+  async function handleSaveLockPassword() {
+    if (newLockPw.trim().length < 4) {
+      Alert.alert('Password Too Short', 'App lock password must be at least 4 characters.');
       return;
     }
-    if (newMasterPw !== confirmMasterPw) {
-      Alert.alert('Mismatch', 'Master passwords do not match.');
+    if (newLockPw.trim() !== confirmLockPw.trim()) {
+      Alert.alert('Mismatch', 'Lock passwords do not match.');
       return;
     }
-    setRotating(true);
+    setSavingLock(true);
     try {
-      await onRotateMasterPassword(newMasterPw);
-      setNewMasterPw('');
-      setConfirmMasterPw('');
-      setShowRotateModal(false);
+      await onUpdateLock({
+        lockMode: 'PASSWORD',
+        appPassword: newLockPw.trim(),
+        alwaysLock: true,
+      });
+      setNewLockPw('');
+      setConfirmLockPw('');
+      setShowPasswordModal(false);
       triggerHaptic('success');
-      Alert.alert('Vault Re-Encrypted', 'All secrets have been re-encrypted with your new Master Password.');
+      Alert.alert('App Lock Updated', 'ZeroKeep will ask for your password when opening.');
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to rotate Master Password.');
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to update lock.');
     } finally {
-      setRotating(false);
+      setSavingLock(false);
     }
   }
 
-  async function handleSuggestionSubmit() {
-    if (suggestionText.trim().length < 3) {
-      Alert.alert('Too Short', 'Please write at least a few words for your suggestion.');
+  function handleLockModePick(target: AppLockMode) {
+    if (target === profile.lockMode) return;
+    if (target === 'PASSWORD') {
+      setShowPasswordModal(true);
       return;
     }
-    setSendingSuggestion(true);
-    try {
-      await onSubmitSuggestion(suggestionText.trim());
-      setSuggestionText('');
-      setShowSuggestionModal(false);
-      triggerHaptic('success');
-      Alert.alert('Thank You!', 'Your suggestion has been saved to our database.');
-    } catch (err) {
-      Alert.alert(
-        'Could Not Send',
-        err instanceof Error ? err.message : 'Unable to reach server right now.',
-      );
-    } finally {
-      setSendingSuggestion(false);
-    }
+    onUpdateLock({
+      lockMode: target,
+      alwaysLock: target !== 'NONE',
+      biometricsEnabled: target === 'DEVICE',
+    }).catch((err) =>
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to switch lock mode.'),
+    );
   }
 
-  function confirmDestructive() {
-    const isCloud = session.mode === 'CLOUD_SYNC';
+  function confirmResetAll() {
     Alert.alert(
-      isCloud ? 'Delete Cloud Account?' : 'Clear Local Vault?',
-      isCloud
-        ? 'This permanently deletes your encrypted cloud account and removes all local vault data from this phone.'
-        : 'This permanently erases all encrypted vault items stored on this device.',
+      'Delete All Passwords & Reset?',
+      'This permanently deletes all saved passwords, cards, wallets, notes, and your lock from this phone. Export a backup first if you want to keep your data.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: isCloud ? 'Delete Account' : 'Clear Vault',
+          text: 'Delete Everything',
           style: 'destructive',
-          onPress: onDeleteAccount,
+          onPress: () => onResetAllData(),
         },
       ],
     );
@@ -209,11 +187,11 @@ export function SettingsScreen({
     <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
       <Text style={styles.heading}>Settings</Text>
 
-      {/* Profile Header Card */}
+      {/* Profile Summary Card */}
       <Pressable
         style={styles.profileCard}
         onPress={() => {
-          setDraftName(session.displayName ?? '');
+          setDraftName(session.displayName);
           setShowProfileModal(true);
         }}
       >
@@ -221,44 +199,154 @@ export function SettingsScreen({
           <Text style={styles.avatarText}>{initials}</Text>
         </View>
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={styles.profileName} numberOfLines={1}>
-            {session.displayName || 'Vault Owner'}
-          </Text>
-          <Text style={styles.profileEmail} numberOfLines={1}>
-            {session.email}
-          </Text>
+          <Text style={styles.profileName}>{session.displayName}</Text>
+          <Text style={styles.profileEmail}>Phone-Only Vault • No Account</Text>
           <View style={styles.zkRow}>
-            <Ionicons name="shield-checkmark" size={13} color={colors.success} />
-            <Text style={styles.zkText}>Zero-Knowledge Active</Text>
+            <Ionicons name="cloud-offline" size={13} color={colors.success} />
+            <Text style={styles.zkText}>100% Offline • Encrypted on Device</Text>
           </View>
         </View>
-        <Ionicons name="create-outline" size={18} color={colors.primaryBright} />
+        <Ionicons name="pencil-outline" size={18} color={colors.textDim} />
       </Pressable>
 
-      {/* Storage Mode Switcher */}
+      {/* App Lock Controls */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>STORAGE MODE</Text>
-        <SegmentedControl<MobileStorageMode>
-          value={session.mode}
-          onChange={(next) => {
-            if (next === session.mode) return;
-            onSwitchMode(next);
-          }}
-          options={[
-            { value: 'LOCAL_ONLY', label: 'Phone Only', icon: 'phone-portrait-outline' },
-            { value: 'CLOUD_SYNC', label: 'Encrypted Cloud', icon: 'cloud-outline' },
-          ]}
-        />
+        <Text style={styles.sectionTitle}>APP LOCK &amp; ACCESS</Text>
         <Text style={styles.helperText}>
-          {session.mode === 'LOCAL_ONLY'
-            ? 'All secrets remain strictly on this phone. Switch to Cloud anytime to sync.'
-            : 'Ciphertext blobs sync across devices. You can switch back to Phone Only anytime.'}
+          Lock ZeroKeep with a password/screen lock, or choose No Lock to open directly.
         </Text>
+
+        <SegmentedControl<AppLockMode>
+          value={profile.lockMode}
+          onChange={handleLockModePick}
+          options={
+            biometricsAvailable
+              ? [
+                  { value: 'PASSWORD', label: 'Password', icon: 'keypad-outline' },
+                  { value: 'DEVICE', label: 'Screen Lock', icon: 'finger-print-outline' },
+                  { value: 'NONE', label: 'No Lock', icon: 'lock-open-outline' },
+                ]
+              : [
+                  { value: 'PASSWORD', label: 'Password', icon: 'keypad-outline' },
+                  { value: 'NONE', label: 'No Lock', icon: 'lock-open-outline' },
+                ]
+          }
+        />
+
+        {profile.lockMode === 'PASSWORD' && (
+          <Pressable style={styles.actionRow} onPress={() => setShowPasswordModal(true)}>
+            <Ionicons name="key-outline" size={18} color={colors.primaryBright} />
+            <Text style={styles.actionText}>Change App Lock Password / PIN</Text>
+            <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
+          </Pressable>
+        )}
+
+        {profile.lockMode === 'PASSWORD' && biometricsAvailable && (
+          <>
+            <View style={styles.divider} />
+            <VaultSwitchRow
+              icon="finger-print-outline"
+              title="Unlock with Fingerprint / Face ID"
+              subtitle="Use phone biometrics alongside your password"
+              value={profile.biometricsEnabled}
+              onValueChange={(next) =>
+                onUpdateLock({ lockMode: 'PASSWORD', biometricsEnabled: next }).catch(() => undefined)
+              }
+            />
+          </>
+        )}
+
+        {profile.lockMode !== 'NONE' && (
+          <>
+            <View style={styles.divider} />
+            <VaultSwitchRow
+              icon="shield-checkmark-outline"
+              title="Always Lock When Leaving App"
+              subtitle="Require unlock immediately whenever reopened"
+              value={profile.alwaysLock}
+              onValueChange={(next) =>
+                onUpdateLock({ lockMode: profile.lockMode, alwaysLock: next }).catch(() => undefined)
+              }
+            />
+
+            {!profile.alwaysLock && (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.subLabel}>Auto-Lock Timeout</Text>
+                <View style={styles.timeoutRow}>
+                  {TIMEOUT_OPTIONS.map((opt) => {
+                    const active = settings.autoLockSeconds === opt.value;
+                    return (
+                      <Pressable
+                        key={opt.label}
+                        style={[styles.timeoutPill, active && styles.timeoutPillActive]}
+                        onPress={() => {
+                          triggerHaptic('light');
+                          onUpdateSettings({ autoLockSeconds: opt.value });
+                        }}
+                      >
+                        <Text style={[styles.timeoutText, active && styles.timeoutTextActive]}>
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            <View style={styles.divider} />
+            <Pressable
+              style={styles.actionRow}
+              onPress={() => {
+                triggerHaptic('light');
+                onLockVault();
+              }}
+            >
+              <Ionicons name="lock-closed-outline" size={18} color={colors.primaryBright} />
+              <Text style={styles.actionText}>Lock ZeroKeep Now</Text>
+              <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
+            </Pressable>
+          </>
+        )}
       </View>
 
-      {/* Appearance: Color Mode + Moving Animated Backgrounds */}
+      {/* Export & Import for Device Switching */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>APPEARANCE & MOTION</Text>
+        <Text style={styles.sectionTitle}>MOVE TO ANOTHER PHONE (EXPORT / IMPORT)</Text>
+        <Text style={styles.helperText}>
+          No server holds your data. Export a password-protected backup when moving phones.
+        </Text>
+
+        <Pressable
+          style={styles.actionRow}
+          onPress={() => {
+            triggerHaptic('light');
+            onOpenExport();
+          }}
+        >
+          <Ionicons name="share-outline" size={18} color={colors.primaryBright} />
+          <Text style={styles.actionText}>Export Encrypted Backup</Text>
+          <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
+        </Pressable>
+
+        <View style={styles.divider} />
+
+        <Pressable
+          style={styles.actionRow}
+          onPress={() => {
+            triggerHaptic('light');
+            onOpenImport();
+          }}
+        >
+          <Ionicons name="cloud-download-outline" size={18} color={colors.primaryBright} />
+          <Text style={styles.actionText}>Import Backup from Another Phone</Text>
+          <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
+        </Pressable>
+      </View>
+
+      {/* Appearance & Motion */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>APPEARANCE &amp; MOTION</Text>
 
         <View style={{ gap: 8 }}>
           <Text style={styles.subLabel}>Color Theme</Text>
@@ -322,67 +410,11 @@ export function SettingsScreen({
             })}
           </View>
         </View>
-        <Text style={styles.helperText}>
-          Background glow is balanced behind frosted cards so every secret stays readable.
-        </Text>
       </View>
 
-      {/* Security Controls */}
+      {/* Clipboard & Privacy */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>SECURITY & PRIVACY</Text>
-
-        <VaultSwitchRow
-          icon="finger-print-outline"
-          title="Fingerprint / Biometric Unlock"
-          subtitle="Unlock using Fingerprint or Face ID on the mPIN screen"
-          value={settings.biometricsEnabled}
-          onValueChange={onToggleBiometrics}
-        />
-
-        <View style={styles.divider} />
-
-        <Pressable style={styles.actionRow} onPress={onOpenMpinSetup}>
-          <Ionicons name="keypad-outline" size={18} color={colors.primaryBright} />
-          <Text style={styles.actionText}>
-            {mpinEnabled ? 'Change 4-Digit Quick mPIN' : 'Set 4-Digit Quick mPIN'}
-          </Text>
-          <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
-        </Pressable>
-
-        <View style={styles.divider} />
-
-        <Pressable style={styles.actionRow} onPress={() => setShowRotateModal(true)}>
-          <Ionicons name="key-outline" size={18} color={colors.primaryBright} />
-          <Text style={styles.actionText}>Change Master Password</Text>
-          <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
-        </Pressable>
-
-        <View style={styles.divider} />
-
-        <View style={{ gap: 8 }}>
-          <Text style={styles.subLabel}>Auto-Lock on Background</Text>
-          <View style={styles.timeoutRow}>
-            {TIMEOUT_OPTIONS.map((opt) => {
-              const active = settings.autoLockSeconds === opt.value;
-              return (
-                <Pressable
-                  key={opt.label}
-                  style={[styles.timeoutPill, active && styles.timeoutPillActive]}
-                  onPress={() => {
-                    triggerHaptic('light');
-                    onUpdateSettings({ autoLockSeconds: opt.value });
-                  }}
-                >
-                  <Text style={[styles.timeoutText, active && styles.timeoutTextActive]}>
-                    {opt.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        <View style={styles.divider} />
+        <Text style={styles.sectionTitle}>PRIVACY &amp; CLIPBOARD</Text>
 
         <VaultSwitchRow
           icon="clipboard-outline"
@@ -394,124 +426,34 @@ export function SettingsScreen({
 
         <View style={styles.divider} />
 
-        <VaultSwitchRow
-          icon="analytics-outline"
-          title="Anonymous Usage Diagnostics"
-          subtitle="Never logs passwords, titles, or email (Play Store opt-out)"
-          value={settings.analyticsEnabled}
-          onValueChange={(next) => onUpdateSettings({ analyticsEnabled: next })}
-        />
-      </View>
-
-      {/* Sync & Encrypted Backup */}
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>SYNC & BACKUP</Text>
-        {session.mode === 'CLOUD_SYNC' && (
-          <View style={{ gap: 8 }}>
-            <PrimaryGradientButton
-              label="Sync Now"
-              icon="sync-outline"
-              loading={syncing}
-              onPress={handleSyncPress}
-            />
-            <Text style={styles.syncMeta}>
-              Last synced:{' '}
-              {settings.lastSyncedAt
-                ? new Date(settings.lastSyncedAt).toLocaleString()
-                : 'Ready to sync'}
-            </Text>
-          </View>
-        )}
-
-        <Pressable
-          style={styles.actionRow}
-          onPress={() => {
-            triggerHaptic('light');
-            onExportEncrypted();
-          }}
-        >
-          <Ionicons name="download-outline" size={18} color={colors.primaryBright} />
-          <Text style={styles.actionText}>Copy Encrypted Backup JSON</Text>
-          <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
-        </Pressable>
-
-        <Pressable
-          style={styles.actionRow}
-          onPress={() => {
-            triggerHaptic('light');
-            setShowSuggestionModal(true);
-          }}
-        >
-          <Ionicons name="chatbubble-ellipses-outline" size={18} color={colors.primaryBright} />
-          <Text style={styles.actionText}>Send Suggestion / Feature Idea</Text>
-          <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
-        </Pressable>
-
-        <Pressable
-          style={styles.actionRow}
-          onPress={() =>
-            Linking.openURL('https://websocialstudio.com/privacy').catch(() =>
-              Alert.alert(
-                'Privacy & Data Safety',
-                'ZeroKeep derives encryption keys locally on your device. Only ciphertext blobs leave your phone when Encrypted Cloud Sync is enabled.',
-              ),
-            )
-          }
-        >
-          <Ionicons name="document-text-outline" size={18} color={colors.textSoft} />
-          <Text style={styles.actionText}>Privacy Policy & Data Safety</Text>
-          <Ionicons name="open-outline" size={16} color={colors.textDim} />
-        </Pressable>
-      </View>
-
-      {/* Session & Danger Zone */}
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>SESSION & DANGER ZONE</Text>
-
-        <Pressable
-          style={styles.actionRow}
-          onPress={() => {
-            triggerHaptic('light');
-            onLockVault();
-          }}
-        >
-          <Ionicons name="lock-closed-outline" size={18} color={colors.textSoft} />
-          <Text style={styles.actionText}>
-            {mpinEnabled ? 'Lock Vault (Keep mPIN Active)' : 'Lock Vault Now'}
-          </Text>
-          <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
-        </Pressable>
-
         <Pressable
           style={styles.actionRow}
           onPress={() =>
             Alert.alert(
-              'Sign Out?',
-              'Removes your quick mPIN & fingerprint shortcut from this screen. Your encrypted vault data stays safe.',
-              [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Sign Out', style: 'destructive', onPress: () => onSignOut() },
-              ],
+              'ZeroKeep Privacy & Data Safety',
+              'ZeroKeep runs 100% offline with zero servers, zero accounts, zero analytics, and zero background network requests. Every secret stays encrypted inside Android Keystore / iOS Keychain on your phone.',
             )
           }
         >
-          <Ionicons name="log-out-outline" size={18} color={colors.warning} />
-          <Text style={[styles.actionText, { color: colors.warning }]}>
-            Sign Out & Forget Quick mPIN
-          </Text>
-          <Ionicons name="chevron-forward" size={17} color={colors.warning} />
+          <Ionicons name="document-text-outline" size={18} color={colors.textSoft} />
+          <Text style={styles.actionText}>Privacy Policy &amp; Offline Guarantee</Text>
+          <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
         </Pressable>
+      </View>
 
-        <Pressable style={styles.actionRow} onPress={confirmDestructive}>
+      {/* Clear Everything / Reset */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>RESET VAULT</Text>
+        <Pressable style={styles.actionRow} onPress={confirmResetAll}>
           <Ionicons name="trash-outline" size={18} color={colors.danger} />
           <Text style={[styles.actionText, { color: colors.danger }]}>
-            {session.mode === 'CLOUD_SYNC' ? 'Delete Cloud Account & Data' : 'Clear Local Vault'}
+            Delete All Passwords &amp; Reset App
           </Text>
           <Ionicons name="chevron-forward" size={17} color={colors.danger} />
         </Pressable>
       </View>
 
-      {/* Edit Display Name Modal */}
+      {/* Edit Name Modal */}
       <Modal
         visible={showProfileModal}
         transparent
@@ -520,7 +462,7 @@ export function SettingsScreen({
       >
         <View style={styles.modalBg}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Edit Profile Name</Text>
+            <Text style={styles.modalTitle}>Edit Your Name</Text>
             <VaultTextField
               label="Display Name"
               icon="person-outline"
@@ -529,7 +471,7 @@ export function SettingsScreen({
               onChangeText={setDraftName}
               autoCapitalize="words"
             />
-            <PrimaryGradientButton label="Save Profile" onPress={handleSaveName} />
+            <PrimaryGradientButton label="Save Name" onPress={handleSaveName} />
             <Pressable style={styles.cancelBtn} onPress={() => setShowProfileModal(false)}>
               <Text style={styles.cancelText}>Cancel</Text>
             </Pressable>
@@ -537,77 +479,43 @@ export function SettingsScreen({
         </View>
       </Modal>
 
-      {/* Rotate Master Password Modal */}
+      {/* Set/Change App Lock Password Modal */}
       <Modal
-        visible={showRotateModal}
+        visible={showPasswordModal}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowRotateModal(false)}
+        onRequestClose={() => setShowPasswordModal(false)}
       >
         <View style={styles.modalBg}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Change Master Password</Text>
+            <Text style={styles.modalTitle}>Set App Lock Password / PIN</Text>
             <Text style={styles.helperText}>
-              Re-encrypts all vault items on-device with a newly derived 256-bit key.
+              Required whenever you open ZeroKeep. Pick at least 4 characters or digits.
             </Text>
             <VaultTextField
-              label="New Master Password"
+              label="New Lock Password or PIN"
               icon="lock-closed-outline"
-              placeholder="Minimum 8 characters"
-              value={newMasterPw}
-              onChangeText={setNewMasterPw}
+              placeholder="Minimum 4 characters"
+              value={newLockPw}
+              onChangeText={setNewLockPw}
               secureTextEntry
             />
-            <PasswordStrengthBar password={newMasterPw} />
+            {newLockPw.length > 0 && <PasswordStrengthBar password={newLockPw} />}
             <VaultTextField
-              label="Confirm Master Password"
+              label="Confirm Password / PIN"
               icon="lock-closed-outline"
               placeholder="Re-enter password"
-              value={confirmMasterPw}
-              onChangeText={setConfirmMasterPw}
+              value={confirmLockPw}
+              onChangeText={setConfirmLockPw}
               secureTextEntry
             />
             <PrimaryGradientButton
-              label="Re-Encrypt Vault"
-              loading={rotating}
-              onPress={handleRotateSubmit}
+              label="Enable App Lock"
+              icon="shield-checkmark-outline"
+              loading={savingLock}
+              onPress={handleSaveLockPassword}
             />
-            <Pressable style={styles.cancelBtn} onPress={() => setShowRotateModal(false)}>
-              <Text style={styles.cancelText}>Cancel</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Suggestion Modal */}
-      <Modal
-        visible={showSuggestionModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowSuggestionModal(false)}
-      >
-        <View style={styles.modalBg}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Send Suggestion</Text>
-            <Text style={styles.helperText}>
-              Tell us what features, security tools, or UI improvements you want next.
-            </Text>
-            <VaultTextField
-              label="Your Suggestion"
-              icon="chatbubble-outline"
-              placeholder="e.g. Add autofill templates or hardware key support..."
-              value={suggestionText}
-              onChangeText={setSuggestionText}
-              multiline
-              autoCapitalize="sentences"
-            />
-            <PrimaryGradientButton
-              label="Submit Suggestion"
-              icon="send-outline"
-              loading={sendingSuggestion}
-              onPress={handleSuggestionSubmit}
-            />
-            <Pressable style={styles.cancelBtn} onPress={() => setShowSuggestionModal(false)}>
+            <Pressable style={styles.cancelBtn} onPress={() => setShowPasswordModal(false)}>
               <Text style={styles.cancelText}>Cancel</Text>
             </Pressable>
           </View>
@@ -653,7 +561,7 @@ const createStyles = (c: WssColorPalette) => ({
   },
   profileName: {
     color: c.text,
-    fontSize: 15.5,
+    fontSize: 16,
     fontWeight: '700' as const,
   },
   profileEmail: {
@@ -766,11 +674,6 @@ const createStyles = (c: WssColorPalette) => ({
   },
   backdropSubActive: {
     color: '#EDE9FE',
-  },
-  syncMeta: {
-    color: c.textMuted,
-    fontSize: 12,
-    textAlign: 'center' as const,
   },
   actionRow: {
     flexDirection: 'row' as const,

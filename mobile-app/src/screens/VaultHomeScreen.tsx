@@ -24,21 +24,18 @@ import { PressableScale } from '../components/Motion';
 import { QuickCopyDock } from '../components/QuickCopyDock';
 import { getPrimarySecret, ITEM_META, SecretCard } from '../components/SecretCard';
 import { PrimaryGradientButton, triggerHaptic, VaultTextField } from '../components/VaultUI';
-import { SetMpinModal } from './SetMpinModal';
 
 interface VaultHomeScreenProps {
   session: MobileVaultSession;
   items: MobileVaultItem[];
   pinned: MobileVaultItem | null;
   onDismissPin: () => void;
-  showMpinModal: boolean;
-  biometricAvailable: boolean;
-  initialBiometrics: boolean;
-  onCompleteMpinSetup: (mpin: string, enableBiometrics: boolean) => Promise<void>;
-  onDismissMpinSetup: () => Promise<void>;
   onCopy: (label: string, val?: string) => void;
   onSelectItem: (item: MobileVaultItem) => void;
   onOpenAdd: () => void;
+  onOpenImport: () => void;
+  onLockNow: () => void;
+  onOpenLockSettings: () => void;
 }
 
 export function VaultHomeScreen({
@@ -46,14 +43,12 @@ export function VaultHomeScreen({
   items,
   pinned,
   onDismissPin,
-  showMpinModal,
-  biometricAvailable,
-  initialBiometrics,
-  onCompleteMpinSetup,
-  onDismissMpinSetup,
   onCopy,
   onSelectItem,
   onOpenAdd,
+  onOpenImport,
+  onLockNow,
+  onOpenLockSettings,
 }: VaultHomeScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
@@ -94,23 +89,37 @@ export function VaultHomeScreen({
       <Animated.View style={[styles.header, headerDepthStyle]}>
         <View style={styles.brandGroup}>
           <AnimatedWssLogo size={40} unlocked showOrbit={false} />
-          <Text style={styles.title}>ZeroKeep</Text>
+          <View>
+            <Text style={styles.title}>ZeroKeep</Text>
+            <Text style={styles.greetingSub} numberOfLines={1}>
+              {session.displayName} • Offline
+            </Text>
+          </View>
         </View>
 
-        <View style={styles.modeChip}>
-          <View
-            style={[
-              styles.modeDot,
-              {
-                backgroundColor:
-                  session.mode === 'LOCAL_ONLY' ? colors.primaryBright : colors.success,
-              },
-            ]}
-          />
-          <Text style={styles.modeChipText}>
-            {session.mode === 'LOCAL_ONLY' ? 'Phone Only' : 'Synced • E2EE'}
-          </Text>
-        </View>
+        {session.lockMode !== 'NONE' ? (
+          <PressableScale
+            style={styles.lockBtn}
+            onPress={() => {
+              triggerHaptic('light');
+              onLockNow();
+            }}
+          >
+            <Ionicons name="lock-closed-outline" size={14} color={colors.primaryBright} />
+            <Text style={styles.lockBtnText}>Lock</Text>
+          </PressableScale>
+        ) : (
+          <PressableScale
+            style={styles.modeChip}
+            onPress={() => {
+              triggerHaptic('light');
+              onOpenLockSettings();
+            }}
+          >
+            <Ionicons name="shield-outline" size={13} color={colors.textSoft} />
+            <Text style={styles.modeChipText}>Add Lock</Text>
+          </PressableScale>
+        )}
       </Animated.View>
 
       {pinned && (
@@ -135,20 +144,17 @@ export function VaultHomeScreen({
         >
           {(['ALL', 'LOGIN', 'CARD', 'WALLET', 'NOTE'] as const).map((t) => {
             const active = filterType === t;
-            const count =
-              t === 'ALL' ? items.length : items.filter((item) => item.type === t).length;
             return (
               <Pressable
                 key={t}
+                style={[styles.filterPill, active && styles.filterPillActive]}
                 onPress={() => {
                   triggerHaptic('selection');
                   setFilterType(t);
                 }}
-                hitSlop={6}
-                style={[styles.filterPill, active && styles.filterPillActive]}
               >
                 <Text style={[styles.filterText, active && styles.filterTextActive]}>
-                  {t === 'ALL' ? 'All' : ITEM_META[t].label} ({count})
+                  {t === 'ALL' ? `All (${items.length})` : ITEM_META[t].label}
                 </Text>
               </Pressable>
             );
@@ -170,16 +176,27 @@ export function VaultHomeScreen({
             </Text>
             <Text style={styles.emptyBody}>
               {items.length === 0
-                ? 'Save logins, cards, crypto seed phrases, or private notes encrypted on-device.'
+                ? 'Save logins, cards, crypto seed phrases, or private notes encrypted strictly on this phone.'
                 : 'Try clearing your search or switching category filters.'}
             </Text>
             {items.length === 0 && (
-              <PrimaryGradientButton
-                label="Add Your First Secret"
-                icon="add-circle-outline"
-                onPress={onOpenAdd}
-                style={{ width: '100%', marginTop: 6 }}
-              />
+              <View style={{ width: '100%', gap: 10, marginTop: 6 }}>
+                <PrimaryGradientButton
+                  label="Add Your First Secret"
+                  icon="add-circle-outline"
+                  onPress={onOpenAdd}
+                />
+                <Pressable
+                  style={styles.importSecondaryBtn}
+                  onPress={() => {
+                    triggerHaptic('light');
+                    onOpenImport();
+                  }}
+                >
+                  <Ionicons name="cloud-download-outline" size={16} color={colors.primaryBright} />
+                  <Text style={styles.importSecondaryText}>Import Backup From Another Phone</Text>
+                </Pressable>
+              </View>
             )}
           </View>
         ) : (
@@ -195,30 +212,16 @@ export function VaultHomeScreen({
         )}
       </Animated.ScrollView>
 
-      <PressableScale
-        style={styles.fabOuter}
-        onPress={() => {
-          triggerHaptic('light');
-          onOpenAdd();
-        }}
-      >
+      <PressableScale onPress={onOpenAdd} style={styles.fabWrap}>
         <LinearGradient
           colors={[colors.primaryBright, colors.primary]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
-          style={styles.fabInner}
+          style={styles.fab}
         >
           <Ionicons name="add" size={28} color={colors.onPrimary} />
         </LinearGradient>
       </PressableScale>
-
-      <SetMpinModal
-        visible={showMpinModal}
-        biometricAvailable={biometricAvailable}
-        initialBiometrics={initialBiometrics}
-        onComplete={onCompleteMpinSetup}
-        onDismiss={onDismissMpinSetup}
-      />
     </View>
   );
 }
@@ -240,12 +243,35 @@ const createStyles = (c: WssColorPalette) => ({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 10,
+    flex: 1,
   },
   title: {
     color: c.text,
-    fontSize: 23,
+    fontSize: 22,
     fontWeight: '800' as const,
     letterSpacing: -0.4,
+  },
+  greetingSub: {
+    color: c.textMuted,
+    fontSize: 11.5,
+    fontWeight: '600' as const,
+    maxWidth: 180,
+  },
+  lockBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 6,
+    backgroundColor: c.primaryMuted,
+    borderWidth: 1,
+    borderColor: c.primaryBright,
+    borderRadius: WSS_RADIUS.pill,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+  },
+  lockBtnText: {
+    color: c.primaryBright,
+    fontSize: 12.5,
+    fontWeight: '800' as const,
   },
   modeChip: {
     flexDirection: 'row' as const,
@@ -255,17 +281,12 @@ const createStyles = (c: WssColorPalette) => ({
     borderWidth: 1,
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.pill,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-  },
-  modeDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 99,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
   },
   modeChipText: {
     color: c.textSoft,
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '700' as const,
   },
   searchWrap: {
@@ -300,24 +321,24 @@ const createStyles = (c: WssColorPalette) => ({
     fontWeight: '700' as const,
   },
   listContent: {
-    paddingHorizontal: 18,
-    paddingTop: 6,
-    paddingBottom: 92,
+    padding: 18,
+    paddingTop: 8,
     gap: 10,
+    paddingBottom: 96,
   },
   emptyCard: {
-    backgroundColor: c.surface,
+    backgroundColor: c.bgElevated,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.xl,
-    padding: 24,
+    padding: 26,
     alignItems: 'center' as const,
     gap: 10,
-    marginTop: 12,
+    marginTop: 18,
   },
   emptyTitle: {
     color: c.text,
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: '700' as const,
   },
   emptyBody: {
@@ -326,22 +347,39 @@ const createStyles = (c: WssColorPalette) => ({
     textAlign: 'center' as const,
     lineHeight: 19,
   },
-  fabOuter: {
-    position: 'absolute' as const,
-    right: 20,
-    bottom: 20,
-    borderRadius: 99,
-    overflow: 'hidden' as const,
-    shadowColor: c.primary,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.45,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  fabInner: {
-    width: 56,
-    height: 56,
+  importSecondaryBtn: {
+    flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
+    gap: 8,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.md,
+    paddingVertical: 12,
+  },
+  importSecondaryText: {
+    color: c.primaryBright,
+    fontSize: 13.5,
+    fontWeight: '700' as const,
+  },
+  fabWrap: {
+    position: 'absolute' as const,
+    right: 20,
+    bottom: 16,
+  },
+  fab: {
+    width: 58,
+    height: 58,
+    borderRadius: 99,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    shadowColor: c.primaryBright,
+    shadowOpacity: 0.45,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 10,
   },
 });

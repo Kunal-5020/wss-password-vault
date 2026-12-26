@@ -1,7 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
   Dimensions,
   KeyboardAvoidingView,
   Modal,
@@ -26,13 +24,11 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-g
 import { scheduleOnRN } from 'react-native-worklets';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import * as ImagePicker from 'expo-image-picker';
 import {
   generateMobileStrongPassword,
   type MobileVaultItem,
   type MobileVaultItemType,
 } from '../lib/mobile-vault-crypto';
-import { scanCredentialPhoto } from '../lib/mobile-vault-storage';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { projectVelocity, rubberbandClamp } from '../components/Motion';
 import { getPrimarySecret, ITEM_META } from '../components/SecretCard';
@@ -75,7 +71,6 @@ export function AddSecretSheet({
   const [totpSecret, setTotpSecret] = useState('');
   const [extraNote, setExtraNote] = useState('');
   const [saving, setSaving] = useState(false);
-  const [scanning, setScanning] = useState(false);
 
   const translateY = useSharedValue(SHEET_HEIGHT);
   const contextY = useSharedValue(0);
@@ -162,63 +157,6 @@ export function AddSecretSheet({
   const backdropAnimatedStyle = useAnimatedStyle(() => ({
     opacity: interpolate(translateY.get(), [0, SHEET_HEIGHT], [1, 0], Extrapolation.CLAMP),
   }));
-
-  async function runPhotoScan(source: 'camera' | 'library') {
-    try {
-      setScanning(true);
-      const perm =
-        source === 'camera'
-          ? await ImagePicker.requestCameraPermissionsAsync()
-          : await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert(
-          'Permission Needed',
-          `Allow ${source === 'camera' ? 'camera' : 'photo library'} access to scan credentials.`,
-        );
-        return;
-      }
-
-      const result =
-        source === 'camera'
-          ? await ImagePicker.launchCameraAsync({ base64: true, quality: 0.75 })
-          : await ImagePicker.launchImageLibraryAsync({ base64: true, quality: 0.75 });
-
-      const b64 = result.assets?.[0]?.base64;
-      if (result.canceled || !b64) return;
-      const mimeType = result.assets?.[0]?.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
-      const parsed = await scanCredentialPhoto(b64, mimeType);
-      if (parsed.title && !title.trim()) setTitle(parsed.title);
-      if (parsed.username) setUsername(parsed.username);
-      if (parsed.password) setSecretValue(parsed.password);
-      triggerHaptic('success');
-
-      if (!parsed.username && !parsed.password) {
-        Alert.alert(
-          'Scan Complete',
-          `Scanned ${parsed.lineCount} lines, but could not auto-detect username/password clearly. You can fill them manually.`,
-        );
-      }
-    } catch (err) {
-      Alert.alert(
-        'Scan Failed',
-        err instanceof Error ? err.message : 'Unable to extract credential text from image.',
-      );
-    } finally {
-      setScanning(false);
-    }
-  }
-
-  function promptScanSource() {
-    Alert.alert(
-      'Scan Login Photo / Screenshot',
-      'Image is processed ephemerally in memory and immediately discarded (never saved).',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Take Photo', onPress: () => runPhotoScan('camera') },
-        { text: 'Choose Screenshot', onPress: () => runPhotoScan('library') },
-      ],
-    );
-  }
 
   async function handleSubmit() {
     if (!title.trim() || saving) return;
@@ -317,25 +255,6 @@ export function AddSecretSheet({
                   );
                 })}
               </View>
-
-              {newType === 'LOGIN' && !editingItem && (
-                <Pressable
-                  style={styles.scanBtn}
-                  onPress={promptScanSource}
-                  disabled={scanning}
-                >
-                  {scanning ? (
-                    <ActivityIndicator size="small" color={colors.primaryBright} />
-                  ) : (
-                    <Ionicons name="camera-outline" size={18} color={colors.primaryBright} />
-                  )}
-                  <Text style={styles.scanBtnText}>
-                    {scanning
-                      ? 'Extracting credentials...'
-                      : 'Scan Photo / Screenshot to Auto-Fill'}
-                  </Text>
-                </Pressable>
-              )}
 
               <VaultTextField
                 label="Title"
@@ -508,22 +427,6 @@ const createStyles = (c: WssColorPalette) => ({
   },
   filterTextActive: {
     color: c.onPrimary,
-    fontWeight: '700' as const,
-  },
-  scanBtn: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 8,
-    backgroundColor: c.primaryMuted,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    borderRadius: WSS_RADIUS.md,
-    paddingVertical: 11,
-  },
-  scanBtnText: {
-    color: c.primaryBright,
-    fontSize: 13,
     fontWeight: '700' as const,
   },
 });

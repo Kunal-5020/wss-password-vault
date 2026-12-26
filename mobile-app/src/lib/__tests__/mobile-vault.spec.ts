@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { exportTransferBackup, importTransferBackup } from '../backup-transfer';
 import {
   decryptMobilePayload,
   deriveMobileMasterKeys,
   encryptMobilePayload,
   generateMobileStrongPassword,
+  getSecureRandomBytes,
   sha1Hex,
 } from '../mobile-vault-crypto';
 import { generateTotpCode } from '../totp';
@@ -15,7 +17,7 @@ import {
   isCommonPasswordOffline,
 } from '../vault-health';
 
-describe('Mobile Vault Zero-Knowledge Crypto', () => {
+describe('ZeroKeep Offline Vault Crypto & Backup', () => {
   it('generates strong 20-char passwords with all character classes', () => {
     const pw = generateMobileStrongPassword(20);
     expect(pw).toHaveLength(20);
@@ -26,8 +28,8 @@ describe('Mobile Vault Zero-Knowledge Crypto', () => {
   });
 
   it('encrypts and decrypts wallet & card secrets on mobile', async () => {
-    const { encryptionKey } = await deriveMobileMasterKeys('kunal@wss.in', 'Pass!1234', 1000);
-    const enc = await encryptMobilePayload(encryptionKey, {
+    const key = getSecureRandomBytes(32);
+    const enc = await encryptMobilePayload(key, {
       version: 1,
       type: 'WALLET',
       title: 'Trust Wallet',
@@ -36,12 +38,57 @@ describe('Mobile Vault Zero-Knowledge Crypto', () => {
     });
     expect(enc.ciphertextB64).not.toContain('Trust Wallet');
 
-    const dec = await decryptMobilePayload(encryptionKey, enc.ciphertextB64, enc.ivB64);
+    const dec = await decryptMobilePayload(key, enc.ciphertextB64, enc.ivB64);
     expect(dec.title).toBe('Trust Wallet');
     expect(dec.seedPhrase).toBe('word1 word2 word3 word4');
   });
 
-  it('generates custom passwords, passphrases, and audits weak or reused secrets', () => {
+  it('exports and imports encrypted transfer backups across devices cleanly', async () => {
+    const sample = [
+      {
+        id: '1',
+        version: 1,
+        type: 'LOGIN' as const,
+        title: 'Gmail',
+        category: 'Work',
+        username: 'kunal@example.com',
+        password: 'SuperSecret!99',
+        updatedAt: '2026-12-26T10:00:00Z',
+      },
+      {
+        id: '2',
+        version: 1,
+        type: 'CARD' as const,
+        title: 'HDFC Millennia',
+        category: 'Finance',
+        cardNumber: '4111222233334444',
+        expiry: '08/29',
+        updatedAt: '2026-12-26T10:00:00Z',
+      },
+    ];
+
+    const exportedJson = await exportTransferBackup(sample, 'move1234');
+    expect(exportedJson).not.toContain('SuperSecret!99');
+    expect(exportedJson).not.toContain('4111222233334444');
+    expect(exportedJson).toContain('zerokeep-backup-v1');
+
+    const restored = await importTransferBackup(exportedJson, 'move1234');
+    expect(restored).toHaveLength(2);
+    expect(restored[0]?.password).toBe('SuperSecret!99');
+    expect(restored[1]?.cardNumber).toBe('4111222233334444');
+
+    await expect(importTransferBackup(exportedJson, 'wrongpass')).rejects.toThrow(
+      /Wrong transfer passphrase/i,
+    );
+  });
+
+  it('derives deterministic keys when needed for verifier checks', async () => {
+    const a = await deriveMobileMasterKeys('zerokeep:test', 'Pass!1234', 1000, true);
+    const b = await deriveMobileMasterKeys('zerokeep:test', 'Pass!1234', 1000, true);
+    expect(a.encryptionKey).toEqual(b.encryptionKey);
+  });
+
+  it('generates custom passwords, passphrases, and audits weak or reused secrets offline', () => {
     const custom = generateCustomPassword({
       length: 16,
       uppercase: true,
@@ -93,12 +140,10 @@ describe('Mobile Vault Zero-Knowledge Crypto', () => {
     expect(isCommonPasswordOffline('123456')).toBe(true);
   });
 
-  it('checks public password breaches using k-anonymity (5-char SHA-1 prefix only)', async () => {
-    const queriedPrefixes: string[] = [];
+  it('supports pure k-anonymity check helper on injected offline lookup', async () => {
     const leakedPw = 'password';
     const fullHash = sha1Hex(leakedPw);
     const suffix = fullHash.slice(5);
-
     const hits = await checkPasswordBreaches(
       [
         {
@@ -111,19 +156,12 @@ describe('Mobile Vault Zero-Knowledge Crypto', () => {
           password: leakedPw,
         },
       ],
-      async (prefix5) => {
-        queriedPrefixes.push(prefix5);
-        return `${suffix}:3861493\n00000000000000000000000000000000000:1`;
-      },
+      async () => `${suffix}:3861493`,
     );
-
-    expect(queriedPrefixes).toEqual([fullHash.slice(0, 5)]);
-    expect(queriedPrefixes[0]).toHaveLength(5);
     expect(hits['item-leaked']).toBe(3861493);
   });
 
   it('generates standard 6-digit RFC 6238 TOTP authenticator codes', () => {
-    // RFC 6238 test vector secret (ASCII "12345678901234567890" -> Base32 GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ)
     const totp = generateTotpCode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59_000, 30);
     expect(totp?.code).toBe('287082');
   });

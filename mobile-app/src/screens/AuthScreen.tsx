@@ -3,8 +3,8 @@ import {
   Dimensions,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
-  StyleSheet,
   Text,
   View,
 } from 'react-native';
@@ -21,7 +21,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import type { MobileStorageMode } from '../lib/mobile-vault-storage';
+import type { AppLockMode } from '../lib/mobile-vault-storage';
 import type { VaultBackgroundTheme } from '../lib/vault-settings';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { AnimatedBackdrop } from '../components/AnimatedBackdrop';
@@ -30,55 +30,47 @@ import { EASE_OUT, PressableScale } from '../components/Motion';
 import {
   PasswordStrengthBar,
   PrimaryGradientButton,
-  SegmentedControl,
   triggerHaptic,
+  VaultSwitchRow,
   VaultTextField,
 } from '../components/VaultUI';
 
-type AuthStep = 0 | 1 | 2; // 0 = Intro, 1 = Create Account / Sign In, 2 = Storage Mode
+type AuthStep = 0 | 1; // 0 = Intro, 1 = Name + Optional Lock
 
 const PAGE_WIDTH = Math.max(280, Dimensions.get('window').width - 40);
 
 interface AuthScreenProps {
-  mode: MobileStorageMode;
-  onModeChange: (next: MobileStorageMode) => void;
   backgroundTheme?: VaultBackgroundTheme;
-  authAction: 'login' | 'register';
-  onAuthActionChange: (next: 'login' | 'register') => void;
   displayName: string;
   onDisplayNameChange: (text: string) => void;
-  email: string;
-  onEmailChange: (text: string) => void;
-  password: string;
-  onPasswordChange: (text: string) => void;
-  canUseBiometricUnlock: boolean;
-  onBiometricUnlock: () => void;
+  lockMode: AppLockMode;
+  onLockModeChange: (next: AppLockMode) => void;
+  appPassword: string;
+  onAppPasswordChange: (text: string) => void;
+  biometricsAvailable: boolean;
+  enableBiometricsWithPassword: boolean;
+  onToggleBiometricsWithPassword: (next: boolean) => void;
   loading: boolean;
   error: string | null;
   onClearError: () => void;
-  onUnlock: () => void;
+  onCompleteSetup: () => void;
 }
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 export function AuthScreen({
-  mode,
-  onModeChange,
   backgroundTheme = 'AURORA',
-  authAction,
-  onAuthActionChange,
   displayName,
   onDisplayNameChange,
-  email,
-  onEmailChange,
-  password,
-  onPasswordChange,
-  canUseBiometricUnlock,
-  onBiometricUnlock,
+  lockMode,
+  onLockModeChange,
+  appPassword,
+  onAppPasswordChange,
+  biometricsAvailable,
+  enableBiometricsWithPassword,
+  onToggleBiometricsWithPassword,
   loading,
   error,
   onClearError,
-  onUnlock,
+  onCompleteSetup,
 }: AuthScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
@@ -86,7 +78,6 @@ export function AuthScreen({
   const [step, setStep] = useState<AuthStep>(0);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  // Single continuous UI-thread progress (0 -> 1 -> 2): 100% interruptible mid-flight.
   const stepProgress = useSharedValue(0);
   const shakeX = useSharedValue(0);
   const mountOpacity = useSharedValue(reduced ? 1 : 0);
@@ -110,7 +101,6 @@ export function AuthScreen({
       return;
     }
 
-    // Lush, smooth ~580ms critically damped spring — completely interruptible mid-transition
     stepProgress.set(
       withSpring(next, {
         duration: 580,
@@ -120,18 +110,17 @@ export function AuthScreen({
     );
   }
 
-  function handleCredentialsContinue() {
-    const trimmed = email.trim();
-    if (!EMAIL_REGEX.test(trimmed)) {
-      setLocalError('Please enter a valid email address (e.g. name@domain.com).');
+  function handleEnterVault() {
+    if (!displayName.trim()) {
+      setLocalError('Please enter your name to personalize ZeroKeep.');
       return;
     }
-    if (password.length < 8) {
-      setLocalError('Master password must be at least 8 characters.');
+    if (lockMode === 'PASSWORD' && appPassword.trim().length < 4) {
+      setLocalError('App lock password must be at least 4 characters.');
       return;
     }
     setLocalError(null);
-    goToStep(2);
+    onCompleteSetup();
   }
 
   useEffect(() => {
@@ -154,8 +143,8 @@ export function AuthScreen({
     const collapse = interpolate(stepProgress.get(), [0, 1], [0, 1], Extrapolation.CLAMP);
     return {
       transform: [
-        { translateY: 10 - collapse * 18 },
-        { scale: 1 - collapse * 0.42 },
+        { translateY: 8 - collapse * 16 },
+        { scale: 1 - collapse * 0.40 },
       ],
     };
   });
@@ -176,21 +165,7 @@ export function AuthScreen({
   const page1Style = useAnimatedStyle(() => ({
     opacity: interpolate(stepProgress.get(), [0.25, 1, 1.75], [0, 1, 0], Extrapolation.CLAMP),
     transform: [
-      {
-        scale: interpolate(
-          stepProgress.get(),
-          [0, 1, 2],
-          [0.96, 1, 0.96],
-          Extrapolation.CLAMP,
-        ),
-      },
-    ],
-  }));
-
-  const page2Style = useAnimatedStyle(() => ({
-    opacity: interpolate(stepProgress.get(), [1.25, 2, 2.5], [0, 1, 0], Extrapolation.CLAMP),
-    transform: [
-      { scale: interpolate(stepProgress.get(), [1, 2], [0.96, 1], Extrapolation.CLAMP) },
+      { scale: interpolate(stepProgress.get(), [0, 1], [0.96, 1], Extrapolation.CLAMP) },
     ],
   }));
 
@@ -212,7 +187,7 @@ export function AuthScreen({
               {step > 0 ? (
                 <PressableScale
                   style={styles.backBtn}
-                  onPress={() => goToStep((step - 1) as AuthStep)}
+                  onPress={() => goToStep(0)}
                   hitSlop={12}
                 >
                   <Ionicons name="chevron-back" size={18} color={colors.textSoft} />
@@ -220,12 +195,12 @@ export function AuthScreen({
                 </PressableScale>
               ) : (
                 <View style={styles.brandPill}>
-                  <Text style={styles.brandPillText}>WEB SOCIAL STUDIO</Text>
+                  <Text style={styles.brandPillText}>100% OFFLINE • PHONE ONLY</Text>
                 </View>
               )}
 
               <View style={styles.dotsRow}>
-                {[0, 1, 2].map((idx) => (
+                {[0, 1].map((idx) => (
                   <View
                     key={idx}
                     style={[
@@ -241,13 +216,12 @@ export function AuthScreen({
             <Animated.View
               style={[styles.logoAnchor, step > 0 && styles.logoAnchorCompact, logoStyle]}
             >
-              <AnimatedWssLogo size={136} showOrbit />
+              <AnimatedWssLogo size={132} showOrbit />
             </Animated.View>
 
-            {/* Continuous 3-page UI-thread horizontal track */}
             <View style={styles.pagerViewport}>
               <Animated.View style={[styles.pagerTrack, pagerTrackStyle]}>
-                {/* STEP 0: INTRO */}
+                {/* STEP 0: INTRODUCTION */}
                 <Animated.View
                   style={[styles.page, page0Style]}
                   pointerEvents={step === 0 ? 'auto' : 'none'}
@@ -255,23 +229,23 @@ export function AuthScreen({
                   <View style={styles.introWrap}>
                     <Text style={styles.introTitle}>ZeroKeep</Text>
                     <Text style={styles.introSubtitle}>
-                      Your passwords, 2FA codes, cards & crypto wallets — encrypted strictly on your
-                      device before anything is saved.
+                      Your personal password, card, 2FA &amp; crypto wallet vault — stored privately
+                      only on your phone with zero servers.
                     </Text>
 
                     <View style={styles.featureList}>
                       <View style={styles.featureRow}>
                         <View style={styles.featureIcon}>
                           <Ionicons
-                            name="shield-checkmark-outline"
+                            name="cloud-offline-outline"
                             size={18}
                             color={colors.primaryBright}
                           />
                         </View>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.featureTitle}>Zero-Knowledge Encryption</Text>
+                          <Text style={styles.featureTitle}>Zero Servers, Zero Accounts</Text>
                           <Text style={styles.featureDesc}>
-                            Master keys never leave your phone or touch our servers.
+                            No sign-ups, no cloud tracking, and zero internet requests.
                           </Text>
                         </View>
                       </View>
@@ -279,16 +253,16 @@ export function AuthScreen({
                       <View style={styles.featureRow}>
                         <View style={styles.featureIcon}>
                           <Ionicons
-                            name="camera-outline"
+                            name="lock-closed-outline"
                             size={18}
                             color={colors.primaryBright}
                           />
                         </View>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.featureTitle}>Breach Watch, 2FA & Photo Scan</Text>
+                          <Text style={styles.featureTitle}>Hardware-Encrypted Storage</Text>
                           <Text style={styles.featureDesc}>
-                            Check leaked passwords privately via k-anonymity & scan logins from
-                            photos.
+                            Everything stays AES-256-GCM encrypted in your phone&apos;s secure
+                            storage.
                           </Text>
                         </View>
                       </View>
@@ -296,250 +270,192 @@ export function AuthScreen({
                       <View style={styles.featureRow}>
                         <View style={styles.featureIcon}>
                           <Ionicons
-                            name="swap-horizontal"
+                            name="swap-horizontal-outline"
                             size={18}
                             color={colors.primaryBright}
                           />
                         </View>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.featureTitle}>Offline or Encrypted Cloud</Text>
+                          <Text style={styles.featureTitle}>Easy Phone-to-Phone Backup</Text>
                           <Text style={styles.featureDesc}>
-                            Choose Phone Only or Cloud Sync after creating your vault ID.
+                            Export &amp; import a password-protected backup anytime you switch
+                            devices.
                           </Text>
                         </View>
                       </View>
                     </View>
 
-                    {canUseBiometricUnlock && (
-                      <PressableScale style={styles.bioQuickBtn} onPress={onBiometricUnlock}>
-                        <Ionicons name="finger-print" size={20} color={colors.primaryBright} />
-                        <Text style={styles.bioQuickText}>Quick Unlock with Fingerprint</Text>
-                      </PressableScale>
-                    )}
-
                     <PrimaryGradientButton
-                      label="Next"
+                      label="Get Started"
                       icon="arrow-forward"
                       onPress={() => goToStep(1)}
                     />
                   </View>
                 </Animated.View>
 
-                {/* STEP 1: CREATE ACCOUNT OR SIGN IN */}
+                {/* STEP 1: NAME & OPTIONAL LOCK */}
                 <Animated.View
                   style={[styles.page, page1Style]}
                   pointerEvents={step === 1 ? 'auto' : 'none'}
                 >
                   <View style={styles.stepPanel}>
                     <View style={{ gap: 4 }}>
-                      <Text style={styles.stepHeading}>
-                        {authAction === 'register' ? 'Create Your Master ID' : 'Welcome Back'}
-                      </Text>
+                      <Text style={styles.stepHeading}>Personalize ZeroKeep</Text>
                       <Text style={styles.stepSubheading}>
-                        {authAction === 'register'
-                          ? 'Set your profile and master password to initialize your vault.'
-                          : 'Unlock using Fingerprint or your Email and Master Password.'}
+                        Enter your name and choose if you want an app lock. No account required.
                       </Text>
                     </View>
-
-                    <SegmentedControl<'login' | 'register'>
-                      value={authAction}
-                      onChange={(next) => {
-                        setLocalError(null);
-                        onClearError();
-                        onAuthActionChange(next);
-                      }}
-                      options={[
-                        { value: 'login', label: 'Sign In', icon: 'log-in-outline' },
-                        { value: 'register', label: 'Create Account', icon: 'person-add-outline' },
-                      ]}
-                    />
 
                     {activeError && (
                       <View style={styles.errorBanner}>
                         <Ionicons name="alert-circle" size={18} color={colors.danger} />
                         <Text style={styles.errorText}>{activeError}</Text>
                       </View>
-                    )}
-
-                    {canUseBiometricUnlock && authAction === 'login' && (
-                      <PressableScale style={styles.bioQuickBtn} onPress={onBiometricUnlock}>
-                        <Ionicons name="finger-print" size={20} color={colors.primaryBright} />
-                        <Text style={styles.bioQuickText}>Unlock with Fingerprint</Text>
-                      </PressableScale>
-                    )}
-
-                    {authAction === 'register' && (
-                      <VaultTextField
-                        label="Full Name (Profile)"
-                        icon="person-outline"
-                        placeholder="Alex Rivera"
-                        value={displayName}
-                        onChangeText={onDisplayNameChange}
-                        autoCapitalize="words"
-                      />
                     )}
 
                     <VaultTextField
-                      label="Email Address"
-                      icon="mail-outline"
-                      placeholder="you@websocialstudio.com"
-                      value={email}
+                      label="Your Name"
+                      icon="person-outline"
+                      placeholder="e.g. Kunal"
+                      value={displayName}
                       onChangeText={(txt) => {
                         if (localError) setLocalError(null);
-                        onEmailChange(txt);
+                        onDisplayNameChange(txt);
                       }}
-                      keyboardType="email-address"
+                      autoCapitalize="words"
                     />
 
-                    <View style={{ gap: 6 }}>
-                      <VaultTextField
-                        label="Master Password"
-                        icon="lock-closed-outline"
-                        placeholder="Minimum 8 characters (12+ recommended)"
-                        value={password}
-                        onChangeText={(txt) => {
-                          if (localError) setLocalError(null);
-                          onPasswordChange(txt);
+                    <View style={{ gap: 8 }}>
+                      <Text style={styles.lockSectionLabel}>App Lock (Optional)</Text>
+
+                      <Pressable
+                        onPress={() => {
+                          triggerHaptic('selection');
+                          setLocalError(null);
+                          onLockModeChange('PASSWORD');
                         }}
-                        secureTextEntry
-                      />
-                      {authAction === 'register' && <PasswordStrengthBar password={password} />}
+                        style={[
+                          styles.choiceCard,
+                          lockMode === 'PASSWORD' && styles.choiceCardActive,
+                        ]}
+                      >
+                        <Ionicons
+                          name="keypad-outline"
+                          size={19}
+                          color={colors.primaryBright}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.choiceTitle}>App Password / PIN</Text>
+                          <Text style={styles.choiceSub}>
+                            Lock opening ZeroKeep with your own password or PIN
+                          </Text>
+                        </View>
+                        <Ionicons
+                          name={lockMode === 'PASSWORD' ? 'checkmark-circle' : 'ellipse-outline'}
+                          size={21}
+                          color={
+                            lockMode === 'PASSWORD' ? colors.primaryBright : colors.textDim
+                          }
+                        />
+                      </Pressable>
+
+                      {lockMode === 'PASSWORD' && (
+                        <View style={styles.passwordBox}>
+                          <VaultTextField
+                            label="Lock Password or PIN"
+                            icon="lock-closed-outline"
+                            placeholder="Minimum 4 characters"
+                            value={appPassword}
+                            onChangeText={(txt) => {
+                              if (localError) setLocalError(null);
+                              onAppPasswordChange(txt);
+                            }}
+                            secureTextEntry
+                          />
+                          {appPassword.length > 0 && <PasswordStrengthBar password={appPassword} />}
+                          {biometricsAvailable && (
+                            <VaultSwitchRow
+                              icon="finger-print-outline"
+                              title="Also allow Fingerprint / Face ID"
+                              value={enableBiometricsWithPassword}
+                              onValueChange={onToggleBiometricsWithPassword}
+                            />
+                          )}
+                        </View>
+                      )}
+
+                      {biometricsAvailable && (
+                        <Pressable
+                          onPress={() => {
+                            triggerHaptic('selection');
+                            setLocalError(null);
+                            onLockModeChange('DEVICE');
+                          }}
+                          style={[
+                            styles.choiceCard,
+                            lockMode === 'DEVICE' && styles.choiceCardActive,
+                          ]}
+                        >
+                          <Ionicons
+                            name="finger-print-outline"
+                            size={19}
+                            color={colors.primaryBright}
+                          />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.choiceTitle}>Phone Screen Lock / Fingerprint</Text>
+                            <Text style={styles.choiceSub}>
+                              Unlock with your phone&apos;s fingerprint, Face ID, or PIN
+                            </Text>
+                          </View>
+                          <Ionicons
+                            name={lockMode === 'DEVICE' ? 'checkmark-circle' : 'ellipse-outline'}
+                            size={21}
+                            color={
+                              lockMode === 'DEVICE' ? colors.primaryBright : colors.textDim
+                            }
+                          />
+                        </Pressable>
+                      )}
+
+                      <Pressable
+                        onPress={() => {
+                          triggerHaptic('selection');
+                          setLocalError(null);
+                          onLockModeChange('NONE');
+                        }}
+                        style={[
+                          styles.choiceCard,
+                          lockMode === 'NONE' && styles.choiceCardActive,
+                        ]}
+                      >
+                        <Ionicons
+                          name="lock-open-outline"
+                          size={19}
+                          color={colors.primaryBright}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.choiceTitle}>No Lock (Open Directly)</Text>
+                          <Text style={styles.choiceSub}>
+                            Skip lock and open straight into your vault anytime
+                          </Text>
+                        </View>
+                        <Ionicons
+                          name={lockMode === 'NONE' ? 'checkmark-circle' : 'ellipse-outline'}
+                          size={21}
+                          color={lockMode === 'NONE' ? colors.primaryBright : colors.textDim}
+                        />
+                      </Pressable>
                     </View>
 
                     <PrimaryGradientButton
-                      label="Continue"
-                      icon="arrow-forward"
-                      onPress={handleCredentialsContinue}
-                    />
-
-                    <View style={styles.privacyRow}>
-                      <Ionicons name="lock-closed" size={14} color={colors.primaryBright} />
-                      <Text style={styles.privacyText}>
-                        Your master password never leaves this device. Next, choose where to keep
-                        your vault.
-                      </Text>
-                    </View>
-                  </View>
-                </Animated.View>
-
-                {/* STEP 2: STORAGE CHOICE */}
-                <Animated.View
-                  style={[styles.page, page2Style]}
-                  pointerEvents={step === 2 ? 'auto' : 'none'}
-                >
-                  <View style={styles.stepPanel}>
-                    <View style={{ gap: 4 }}>
-                      <Text style={styles.stepHeading}>Where Should We Keep Your Vault?</Text>
-                      <Text style={styles.stepSubheading}>
-                        Account:{' '}
-                        <Text style={{ color: colors.primaryBright }}>{email.trim()}</Text>.
-                        Switch anytime in Settings.
-                      </Text>
-                    </View>
-
-                    {activeError && (
-                      <View style={styles.errorBanner}>
-                        <Ionicons name="alert-circle" size={18} color={colors.danger} />
-                        <Text style={styles.errorText}>{activeError}</Text>
-                      </View>
-                    )}
-
-                    <PressableScale
-                      onPress={() => {
-                        triggerHaptic('selection');
-                        onModeChange('LOCAL_ONLY');
-                      }}
-                      style={
-                        mode === 'LOCAL_ONLY'
-                          ? [styles.choiceCard, styles.choiceCardActive]
-                          : styles.choiceCard
+                      label={
+                        lockMode === 'NONE'
+                          ? 'Open Directly'
+                          : 'Set Lock & Open ZeroKeep'
                       }
-                    >
-                      <View style={styles.choiceTop}>
-                        <View style={styles.choiceTitleRow}>
-                          <View style={styles.choiceIconBox}>
-                            <Ionicons
-                              name="phone-portrait-outline"
-                              size={20}
-                              color={colors.primaryBright}
-                            />
-                          </View>
-                          <View>
-                            <Text style={styles.choiceTitle}>Phone Only</Text>
-                            <Text style={styles.choiceTag}>100% Offline Isolation</Text>
-                          </View>
-                        </View>
-                        <Ionicons
-                          name={mode === 'LOCAL_ONLY' ? 'checkmark-circle' : 'ellipse-outline'}
-                          size={22}
-                          color={
-                            mode === 'LOCAL_ONLY' ? colors.primaryBright : colors.textDim
-                          }
-                        />
-                      </View>
-                      <View style={styles.benefitList}>
-                        <Text style={styles.benefitItem}>• 100% stored on this phone only</Text>
-                        <Text style={styles.benefitItem}>
-                          • Verified locally by encrypted canary check
-                        </Text>
-                        <Text style={styles.benefitItem}>
-                          • Switch to Cloud Sync anytime in Settings
-                        </Text>
-                      </View>
-                    </PressableScale>
-
-                    <PressableScale
-                      onPress={() => {
-                        triggerHaptic('selection');
-                        onModeChange('CLOUD_SYNC');
-                      }}
-                      style={
-                        mode === 'CLOUD_SYNC'
-                          ? [styles.choiceCard, styles.choiceCardActive]
-                          : styles.choiceCard
-                      }
-                    >
-                      <View style={styles.choiceTop}>
-                        <View style={styles.choiceTitleRow}>
-                          <View style={styles.choiceIconBox}>
-                            <Ionicons
-                              name="cloud-outline"
-                              size={20}
-                              color={colors.primaryBright}
-                            />
-                          </View>
-                          <View>
-                            <Text style={styles.choiceTitle}>Encrypted Cloud</Text>
-                            <Text style={styles.choiceTag}>Multi-Device Zero-Knowledge Sync</Text>
-                          </View>
-                        </View>
-                        <Ionicons
-                          name={mode === 'CLOUD_SYNC' ? 'checkmark-circle' : 'ellipse-outline'}
-                          size={22}
-                          color={
-                            mode === 'CLOUD_SYNC' ? colors.primaryBright : colors.textDim
-                          }
-                        />
-                      </View>
-                      <View style={styles.benefitList}>
-                        <Text style={styles.benefitItem}>
-                          • Sync across multiple phones seamlessly
-                        </Text>
-                        <Text style={styles.benefitItem}>
-                          • Profile & encrypted backup saved securely
-                        </Text>
-                        <Text style={styles.benefitItem}>
-                          • Server stores unreadable ciphertext only
-                        </Text>
-                      </View>
-                    </PressableScale>
-
-                    <PrimaryGradientButton
-                      label={mode === 'LOCAL_ONLY' ? 'Enter Phone Vault' : 'Enter Encrypted Vault'}
-                      icon={mode === 'LOCAL_ONLY' ? 'phone-portrait-outline' : 'cloud-done-outline'}
+                      icon="shield-checkmark-outline"
                       loading={loading}
-                      onPress={onUnlock}
+                      onPress={handleEnterVault}
                     />
                   </View>
                 </Animated.View>
@@ -593,7 +509,7 @@ const createStyles = (c: WssColorPalette) => ({
     color: c.primaryBright,
     fontSize: 10,
     fontWeight: '800' as const,
-    letterSpacing: 1.1,
+    letterSpacing: 1.0,
   },
   dotsRow: {
     flexDirection: 'row' as const,
@@ -616,8 +532,8 @@ const createStyles = (c: WssColorPalette) => ({
   logoAnchor: {
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    marginTop: 10,
-    marginBottom: 12,
+    marginTop: 8,
+    marginBottom: 10,
   },
   logoAnchorCompact: {
     marginTop: 0,
@@ -629,7 +545,7 @@ const createStyles = (c: WssColorPalette) => ({
   },
   pagerTrack: {
     flexDirection: 'row' as const,
-    width: PAGE_WIDTH * 3,
+    width: PAGE_WIDTH * 2,
     alignItems: 'flex-start' as const,
   },
   page: {
@@ -641,11 +557,11 @@ const createStyles = (c: WssColorPalette) => ({
   },
   introTitle: {
     color: c.text,
-    fontSize: 27,
+    fontSize: 28,
     fontWeight: '800' as const,
     textAlign: 'center' as const,
     letterSpacing: -0.6,
-    lineHeight: 32,
+    lineHeight: 33,
   },
   introSubtitle: {
     color: c.textMuted,
@@ -688,33 +604,17 @@ const createStyles = (c: WssColorPalette) => ({
     marginTop: 2,
     lineHeight: 17,
   },
-  bioQuickBtn: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 8,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    borderRadius: WSS_RADIUS.md,
-    paddingVertical: 13,
-  },
-  bioQuickText: {
-    color: c.textSoft,
-    fontSize: 14,
-    fontWeight: '700' as const,
-  },
   stepPanel: {
     backgroundColor: c.bgElevated,
     borderRadius: WSS_RADIUS.xl,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
     padding: 18,
-    gap: 13,
+    gap: 14,
   },
   stepHeading: {
     color: c.text,
-    fontSize: 20,
+    fontSize: 21,
     fontWeight: '800' as const,
     letterSpacing: -0.4,
   },
@@ -723,54 +623,44 @@ const createStyles = (c: WssColorPalette) => ({
     fontSize: 13,
     lineHeight: 18,
   },
+  lockSectionLabel: {
+    color: c.textSoft,
+    fontSize: 12.5,
+    fontWeight: '700' as const,
+    marginBottom: 2,
+  },
   choiceCard: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
     backgroundColor: c.surface,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.lg,
-    padding: 14,
-    gap: 10,
+    padding: 12,
   },
   choiceCardActive: {
     borderColor: c.primaryBright,
     backgroundColor: c.surfaceHover,
   },
-  choiceTop: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'space-between' as const,
-  },
-  choiceTitleRow: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    gap: 10,
-  },
-  choiceIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: WSS_RADIUS.sm,
-    backgroundColor: c.primaryMuted,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-  },
   choiceTitle: {
     color: c.text,
-    fontSize: 16,
+    fontSize: 14.5,
     fontWeight: '700' as const,
   },
-  choiceTag: {
-    color: c.primaryBright,
-    fontSize: 11.5,
-    fontWeight: '600' as const,
-  },
-  benefitList: {
-    gap: 4,
-    paddingLeft: 4,
-  },
-  benefitItem: {
+  choiceSub: {
     color: c.textMuted,
-    fontSize: 12.5,
-    lineHeight: 18,
+    fontSize: 11.5,
+    marginTop: 1,
+    lineHeight: 16,
+  },
+  passwordBox: {
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.md,
+    padding: 12,
+    gap: 10,
   },
   errorBanner: {
     flexDirection: 'row' as const,
@@ -787,17 +677,5 @@ const createStyles = (c: WssColorPalette) => ({
     color: c.dangerText,
     fontSize: 13,
     fontWeight: '600' as const,
-  },
-  privacyRow: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    gap: 8,
-    paddingTop: 2,
-  },
-  privacyText: {
-    flex: 1,
-    color: c.textMuted,
-    fontSize: 11.5,
-    lineHeight: 16,
   },
 });

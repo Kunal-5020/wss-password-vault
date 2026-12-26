@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, Text, View } from 'react-native';
 import Animated, {
   ReduceMotion,
   useAnimatedStyle,
@@ -11,77 +11,38 @@ import Animated, {
 } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import type { RememberedVaultProfile } from '../lib/mobile-vault-storage';
+import type { LocalVaultProfile } from '../lib/mobile-vault-storage';
 import type { VaultBackgroundTheme } from '../lib/vault-settings';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { AnimatedBackdrop } from '../components/AnimatedBackdrop';
 import { AnimatedWssLogo } from '../components/AnimatedWssLogo';
-import { EASE_OUT, PressableScale } from '../components/Motion';
-import { triggerHaptic } from '../components/VaultUI';
+import { EASE_OUT } from '../components/Motion';
+import { PrimaryGradientButton, triggerHaptic, VaultTextField } from '../components/VaultUI';
 
 interface PinUnlockScreenProps {
-  profile: RememberedVaultProfile;
+  profile: LocalVaultProfile;
   backgroundTheme?: VaultBackgroundTheme;
   loading: boolean;
   error: string | null;
-  onSubmitPin: (mpin: string) => Promise<void>;
-  onBiometricUnlock: () => Promise<void>;
-  onUseMasterPassword: () => void;
-}
-
-const KEYPAD_ROWS = [
-  ['1', '2', '3'],
-  ['4', '5', '6'],
-  ['7', '8', '9'],
-  ['BIO', '0', 'DEL'],
-] as const;
-
-function PinDot({ filled }: { filled: boolean }) {
-  const styles = useThemedStyles(createStyles);
-  const reduced = useReducedMotion();
-  const scale = useSharedValue(filled ? 1 : 0.85);
-
-  useEffect(() => {
-    if (reduced) {
-      scale.set(1);
-      return;
-    }
-    if (filled) {
-      scale.set(
-        withSequence(
-          withTiming(1.25, { duration: 110, easing: EASE_OUT }),
-          withSpring(1, { duration: 300, dampingRatio: 0.8, reduceMotion: ReduceMotion.System }),
-        ),
-      );
-    } else {
-      scale.set(withTiming(0.9, { duration: 160, easing: EASE_OUT }));
-    }
-  }, [filled, reduced, scale]);
-
-  const animStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.get() }],
-  }));
-
-  return <Animated.View style={[styles.dot, filled && styles.dotFilled, animStyle]} />;
+  onUnlockWithPassword: (password: string) => Promise<void>;
+  onUnlockWithDevice: () => Promise<void>;
 }
 
 /**
- * Banking-style mPIN + Fingerprint Unlock Screen shown automatically when returning
- * users open the app or unlock without having signed out.
+ * Clean offline unlock gate supporting custom App Password/PIN or Device Screen Lock.
  */
 export function PinUnlockScreen({
   profile,
   backgroundTheme = 'AURORA',
   loading,
   error,
-  onSubmitPin,
-  onBiometricUnlock,
-  onUseMasterPassword,
+  onUnlockWithPassword,
+  onUnlockWithDevice,
 }: PinUnlockScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
   const reduced = useReducedMotion();
-  const [pin, setPin] = useState('');
+  const [password, setPassword] = useState('');
   const shakeX = useSharedValue(0);
   const enterOpacity = useSharedValue(reduced ? 1 : 0);
   const enterY = useSharedValue(reduced ? 0 : 18);
@@ -95,8 +56,15 @@ export function PinUnlockScreen({
   }, [enterOpacity, enterY, reduced]);
 
   useEffect(() => {
+    if (profile.lockMode === 'DEVICE') {
+      onUnlockWithDevice().catch(() => undefined);
+    }
+    // Prompt once automatically on Device Lock screen mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.lockMode]);
+
+  useEffect(() => {
     if (!error) return;
-    setPin('');
     if (reduced) return;
     shakeX.set(
       withSequence(
@@ -108,114 +76,87 @@ export function PinUnlockScreen({
     );
   }, [error, reduced, shakeX]);
 
-  function handleKeyPress(key: string) {
-    if (loading) return;
-    if (key === 'BIO') {
-      if (profile.biometricsEnabled) {
-        triggerHaptic('light');
-        onBiometricUnlock();
-      }
-      return;
-    }
-    if (key === 'DEL') {
-      if (pin.length > 0) {
-        triggerHaptic('selection');
-        setPin((prev) => prev.slice(0, -1));
-      }
-      return;
-    }
-    if (pin.length >= 4) return;
-    triggerHaptic('selection');
-    const next = pin + key;
-    setPin(next);
-    if (next.length === 4) {
-      onSubmitPin(next).catch(() => undefined);
-    }
-  }
-
   const bodyAnimStyle = useAnimatedStyle(() => ({
     opacity: enterOpacity.get(),
-    transform: [{ translateY: enterY.get() }],
+    transform: [{ translateY: enterY.get() }, { translateX: shakeX.get() }],
   }));
-
-  const dotsShakeStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: shakeX.get() }],
-  }));
-
-  const labelName = profile.displayName || profile.email.split('@')[0];
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
       <AnimatedBackdrop variant={backgroundTheme} scrimOpacity={0.34} />
 
-      <Animated.View style={[styles.inner, bodyAnimStyle]}>
-        <View style={styles.headerBlock}>
-          <AnimatedWssLogo size={92} showOrbit />
-          <View style={styles.userPill}>
-            <View
-              style={[
-                styles.modeDot,
-                {
-                  backgroundColor:
-                    profile.mode === 'LOCAL_ONLY' ? colors.primaryBright : colors.success,
-                },
-              ]}
-            />
-            <Text style={styles.userPillText} numberOfLines={1}>
-              {profile.email}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <Animated.View style={[styles.inner, bodyAnimStyle]}>
+          <View style={styles.headerBlock}>
+            <AnimatedWssLogo size={102} showOrbit />
+            <View style={styles.userPill}>
+              <View style={[styles.modeDot, { backgroundColor: colors.success }]} />
+              <Text style={styles.userPillText}>ZeroKeep • Offline Vault</Text>
+            </View>
+            <Text style={styles.welcomeTitle}>Welcome back, {profile.displayName}</Text>
+            <Text style={styles.welcomeSub}>
+              {profile.lockMode === 'DEVICE'
+                ? 'Unlock using your phone fingerprint or screen lock'
+                : 'Enter your App Lock password or PIN to continue'}
             </Text>
           </View>
-          <Text style={styles.welcomeTitle}>Welcome back, {labelName}</Text>
-          <Text style={styles.welcomeSub}>
-            Enter your 4-digit mPIN{profile.biometricsEnabled ? ' or use Fingerprint' : ''}
-          </Text>
-        </View>
 
-        <Animated.View style={[styles.dotsRow, dotsShakeStyle]}>
-          {[0, 1, 2, 3].map((i) => (
-            <PinDot key={i} filled={i < pin.length} />
-          ))}
-        </Animated.View>
+          <View style={styles.card}>
+            {error && (
+              <View style={styles.errorBanner}>
+                <Ionicons name="alert-circle" size={18} color={colors.danger} />
+                <Text style={styles.errorText}>{error}</Text>
+              </View>
+            )}
 
-        <View style={styles.feedbackSlot}>
-          {loading ? (
-            <ActivityIndicator color={colors.primaryBright} size="small" />
-          ) : error ? (
-            <Text style={styles.errorText}>{error}</Text>
-          ) : null}
-        </View>
-
-        <View style={styles.keypad}>
-          {KEYPAD_ROWS.map((row, rIdx) => (
-            <View key={rIdx} style={styles.keypadRow}>
-              {row.map((key) => {
-                if (key === 'BIO' && !profile.biometricsEnabled) {
-                  return <View key={key} style={styles.keySpacer} />;
-                }
-                return (
-                  <PressableScale
-                    key={key}
-                    style={styles.keyBtn}
-                    onPress={() => handleKeyPress(key)}
+            {profile.lockMode === 'PASSWORD' ? (
+              <>
+                <VaultTextField
+                  label="App Lock Password / PIN"
+                  icon="lock-closed-outline"
+                  placeholder="Enter your lock password"
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry
+                />
+                <PrimaryGradientButton
+                  label="Unlock ZeroKeep"
+                  icon="lock-open-outline"
+                  loading={loading}
+                  onPress={() => onUnlockWithPassword(password).catch(() => undefined)}
+                />
+                {profile.biometricsEnabled && (
+                  <Pressable
+                    style={styles.bioBtn}
+                    onPress={() => {
+                      triggerHaptic('light');
+                      onUnlockWithDevice().catch(() => undefined);
+                    }}
                   >
-                    {key === 'BIO' ? (
-                      <Ionicons name="finger-print" size={26} color={colors.primaryBright} />
-                    ) : key === 'DEL' ? (
-                      <Ionicons name="backspace-outline" size={24} color={colors.textSoft} />
-                    ) : (
-                      <Text style={styles.keyText}>{key}</Text>
-                    )}
-                  </PressableScale>
-                );
-              })}
-            </View>
-          ))}
-        </View>
+                    <Ionicons name="finger-print" size={20} color={colors.primaryBright} />
+                    <Text style={styles.bioBtnText}>Use Fingerprint / Screen Lock</Text>
+                  </Pressable>
+                )}
+              </>
+            ) : (
+              <PrimaryGradientButton
+                label="Unlock with Fingerprint / Screen Lock"
+                icon="finger-print"
+                loading={loading}
+                onPress={() => onUnlockWithDevice().catch(() => undefined)}
+              />
+            )}
+          </View>
 
-        <Pressable onPress={onUseMasterPassword} hitSlop={12} style={styles.switchAccountBtn}>
-          <Text style={styles.switchAccountText}>Use Master Password / Switch Account</Text>
-        </Pressable>
-      </Animated.View>
+          <View style={styles.footerPill}>
+            <Ionicons name="shield-checkmark-outline" size={14} color={colors.textMuted} />
+            <Text style={styles.footerText}>All secrets stay encrypted inside this phone</Text>
+          </View>
+        </Animated.View>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -229,13 +170,13 @@ const createStyles = (c: WssColorPalette) => ({
     flex: 1,
     alignItems: 'center' as const,
     justifyContent: 'space-between' as const,
-    paddingHorizontal: 24,
-    paddingVertical: 18,
+    paddingHorizontal: 22,
+    paddingVertical: 24,
   },
   headerBlock: {
     alignItems: 'center' as const,
     gap: 8,
-    marginTop: 6,
+    marginTop: 12,
   },
   userPill: {
     flexDirection: 'row' as const,
@@ -247,7 +188,6 @@ const createStyles = (c: WssColorPalette) => ({
     borderRadius: WSS_RADIUS.pill,
     paddingHorizontal: 12,
     paddingVertical: 5,
-    maxWidth: 280,
   },
   modeDot: {
     width: 7,
@@ -265,75 +205,61 @@ const createStyles = (c: WssColorPalette) => ({
     fontWeight: '800' as const,
     letterSpacing: -0.5,
     marginTop: 2,
+    textAlign: 'center' as const,
   },
   welcomeSub: {
     color: c.textMuted,
     fontSize: 13.5,
+    textAlign: 'center' as const,
   },
-  dotsRow: {
+  card: {
+    width: '100%' as const,
+    backgroundColor: c.bgElevated,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.xl,
+    padding: 18,
+    gap: 14,
+  },
+  errorBanner: {
     flexDirection: 'row' as const,
-    gap: 20,
     alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-  },
-  dot: {
-    width: 16,
-    height: 16,
-    borderRadius: 99,
-    borderWidth: 1.5,
-    borderColor: c.primaryBright,
-    backgroundColor: 'transparent',
-  },
-  dotFilled: {
-    backgroundColor: c.primaryBright,
-    borderColor: c.textSoft,
-  },
-  feedbackSlot: {
-    minHeight: 22,
-    justifyContent: 'center' as const,
-    alignItems: 'center' as const,
+    gap: 8,
+    backgroundColor: c.dangerMuted,
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    borderRadius: WSS_RADIUS.sm,
+    padding: 12,
   },
   errorText: {
+    flex: 1,
     color: c.dangerText,
     fontSize: 13,
     fontWeight: '600' as const,
-    textAlign: 'center' as const,
   },
-  keypad: {
-    width: '100%' as const,
-    maxWidth: 290,
-    gap: 14,
-  },
-  keypadRow: {
+  bioBtn: {
     flexDirection: 'row' as const,
-    justifyContent: 'space-between' as const,
     alignItems: 'center' as const,
-  },
-  keyBtn: {
-    width: 74,
-    height: 74,
-    borderRadius: 99,
+    justifyContent: 'center' as const,
+    gap: 8,
     backgroundColor: c.surface,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
+    borderRadius: WSS_RADIUS.md,
+    paddingVertical: 12,
   },
-  keySpacer: {
-    width: 74,
-    height: 74,
-  },
-  keyText: {
-    color: c.text,
-    fontSize: 26,
-    fontWeight: '600' as const,
-  },
-  switchAccountBtn: {
-    paddingVertical: 8,
-  },
-  switchAccountText: {
-    color: c.primaryBright,
-    fontSize: 13.5,
+  bioBtnText: {
+    color: c.textSoft,
+    fontSize: 14,
     fontWeight: '700' as const,
+  },
+  footerPill: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 6,
+  },
+  footerText: {
+    color: c.textMuted,
+    fontSize: 12,
   },
 });
