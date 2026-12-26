@@ -80,8 +80,8 @@ export function AnimatedWssLogo({
     transform: [{ scale: 0.92 + pulse.get() * 0.18 }],
   }));
 
-  const accentPrimary = unlocked ? colors.success : colors.primaryBright;
-  const accentSecondary = unlocked ? '#10B981' : colors.primary;
+  const accentPrimary = unlocked ? colors.success : '#22D3EE';
+  const accentSecondary = unlocked ? '#10B981' : '#8B5CF6';
   const coreSize = Math.round(size * 0.72);
 
   return (
@@ -151,15 +151,15 @@ export function AnimatedWssLogo({
               width: coreSize,
               height: coreSize,
               borderRadius: coreSize / 2,
-              borderColor: unlocked ? 'rgba(34, 197, 94, 0.5)' : 'rgba(182, 103, 255, 0.45)',
-              backgroundColor: colors.bg,
+              borderColor: unlocked ? 'rgba(34, 197, 94, 0.55)' : 'rgba(34, 211, 238, 0.5)',
+              backgroundColor: '#0A111E',
             },
           ]}
         >
           <Image
             source={logoPng}
             style={{ width: coreSize, height: coreSize }}
-            resizeMode="cover"
+            resizeMode="contain"
           />
         </View>
       </Animated.View>

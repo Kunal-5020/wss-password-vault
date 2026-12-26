@@ -6,11 +6,11 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#08060E",
+    "backgroundColor": "#0A111E",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#08060E"
+      "backgroundColor": "#0A111E"
     },
     "ios": {
       "bundleIdentifier": "com.websocialstudio.vault",
@@ -25,7 +25,7 @@
       "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#08060E"
+        "backgroundColor": "#0A111E"
       }
     }
   }

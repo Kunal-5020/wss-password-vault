@@ -227,7 +227,12 @@ export function AuthScreen({
                   pointerEvents={step === 0 ? 'auto' : 'none'}
                 >
                   <View style={styles.introWrap}>
-                    <Text style={styles.introTitle}>ZeroKeep</Text>
+                    <View style={styles.wordmarkWrap}>
+                      <Text style={styles.introTitle}>
+                        zero<Text style={styles.introTitleKeep}>keep</Text>
+                      </Text>
+                      <Text style={styles.introTagline}>SECURE VAULT</Text>
+                    </View>
                     <Text style={styles.introSubtitle}>
                       Your personal password, card, 2FA &amp; crypto wallet vault — stored privately
                       only on your phone with zero servers.
@@ -555,13 +560,28 @@ const createStyles = (c: WssColorPalette) => ({
     gap: 14,
     paddingTop: 4,
   },
+  wordmarkWrap: {
+    alignItems: 'center' as const,
+    gap: 3,
+  },
   introTitle: {
     color: c.text,
-    fontSize: 28,
+    fontSize: 32,
     fontWeight: '800' as const,
     textAlign: 'center' as const,
-    letterSpacing: -0.6,
-    lineHeight: 33,
+    letterSpacing: -0.8,
+    lineHeight: 36,
+  },
+  introTitleKeep: {
+    color: c.textSoft,
+    fontWeight: '400' as const,
+  },
+  introTagline: {
+    color: '#22D3EE',
+    fontSize: 11.5,
+    fontWeight: '700' as const,
+    letterSpacing: 3.0,
+    textAlign: 'center' as const,
   },
   introSubtitle: {
     color: c.textMuted,

@@ -90,7 +90,9 @@ export function VaultHomeScreen({
         <View style={styles.brandGroup}>
           <AnimatedWssLogo size={40} unlocked showOrbit={false} />
           <View>
-            <Text style={styles.title}>ZeroKeep</Text>
+            <Text style={styles.title}>
+              zero<Text style={styles.titleKeep}>keep</Text>
+            </Text>
             <Text style={styles.greetingSub} numberOfLines={1}>
               {session.displayName} • Offline
             </Text>
@@ -247,9 +249,13 @@ const createStyles = (c: WssColorPalette) => ({
   },
   title: {
     color: c.text,
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '800' as const,
-    letterSpacing: -0.4,
+    letterSpacing: -0.5,
+  },
+  titleKeep: {
+    color: c.textSoft,
+    fontWeight: '400' as const,
   },
   greetingSub: {
     color: c.textMuted,
