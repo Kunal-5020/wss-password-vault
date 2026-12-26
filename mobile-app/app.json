@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "WSS Password Vault",
+    "slug": "wss-password-vault",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#08060E",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#08060E"
+    },
+    "ios": {
+      "bundleIdentifier": "com.websocialstudio.vault",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Use Face ID to unlock your encrypted password vault.",
+        "ITSAppUsesNonExemptEncryption": false,
+        "CADisableMinimumFrameDurationOnPhone": true
+      }
+    },
+    "android": {
+      "package": "com.websocialstudio.vault",
+      "allowBackup": false,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#08060E"
+      }
+    }
+  }
+}
