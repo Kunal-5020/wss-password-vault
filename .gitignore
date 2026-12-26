@@ -1,6 +1,8 @@
 # Dependencies & build outputs
 node_modules/
 dist/
+dist-lambda/
+*.zip
 .next/
 out/
 .expo/
@@ -8,10 +10,15 @@ out/
 coverage/
 *.tsbuildinfo
 
-# Local agent/IDE helpers
+# Local agent/IDE helpers & generated native builds
 .agents/
 .amplify/
 amplify.local.json
+mobile-app/android/
+mobile-app/ios/
+.c/
+*.apk
+*.aab
 
 # Environment variables & secrets (NEVER commit)
 .env

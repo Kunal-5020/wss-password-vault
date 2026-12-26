@@ -13,7 +13,11 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
   private readonly fallback = new Map<string, MemoryEntry>();
 
   async onModuleInit() {
-    const url = process.env.REDIS_URL ?? 'redis://localhost:6380';
+    const url = process.env.REDIS_URL?.trim();
+    if (!url) {
+      this.connected = false;
+      return;
+    }
     try {
       const redis = new Redis(url, {
         lazyConnect: true,

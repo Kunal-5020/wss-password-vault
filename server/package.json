@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "nest start --watch",
     "build": "nest build",
+    "build:lambda": "npm run build && npx esbuild dist/lambda.js --bundle --platform=node --target=node22 --format=cjs --outfile=dist-lambda/lambda.js --external:@nestjs/microservices --external:@nestjs/websockets --external:@nestjs/platform-socket.io --external:@prisma/client --external:.prisma/client --external:tesseract.js --external:class-transformer --external:class-validator",
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
@@ -14,6 +15,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-textract": "^3.1197.0",
+    "@codegenie/serverless-express": "^5.0.0",
     "@nestjs/common": "^10.4.15",
     "@nestjs/core": "^10.4.15",
     "@nestjs/platform-express": "^10.4.15",
@@ -27,8 +29,10 @@
   },
   "devDependencies": {
     "@nestjs/cli": "^10.4.9",
+    "@types/aws-lambda": "^8.10.166",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.2",
+    "esbuild": "^0.21.5",
     "prisma": "^6.1.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
