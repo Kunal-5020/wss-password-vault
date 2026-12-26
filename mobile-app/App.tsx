@@ -253,7 +253,7 @@ function VaultShell({
     setLoading(true);
     try {
       const bio = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Unlock WSS Zero-Knowledge Vault',
+        promptMessage: 'Unlock ZeroKeep Vault',
         cancelLabel: 'Use mPIN',
       });
       if (!bio.success) {
@@ -357,7 +357,7 @@ function VaultShell({
         shouldOfferMpin,
       );
     } catch (err) {
-      console.error('[WSS Vault] Unlock failed:', err);
+      console.error('[ZeroKeep] Unlock failed:', err);
       setError(err instanceof Error ? err.message : 'Unable to unlock vault');
     } finally {
       setLoading(false);
@@ -763,7 +763,7 @@ function VaultShell({
         {privacyShield && (
           <View style={styles.privacyShield}>
             <AnimatedWssLogo size={110} showOrbit={false} />
-            <Text style={styles.privacyShieldTitle}>WSS Vault Protected</Text>
+            <Text style={styles.privacyShieldTitle}>ZeroKeep Protected</Text>
           </View>
         )}
       </SafeAreaView>

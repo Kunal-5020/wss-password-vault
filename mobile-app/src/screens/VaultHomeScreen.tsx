@@ -94,7 +94,7 @@ export function VaultHomeScreen({
       <Animated.View style={[styles.header, headerDepthStyle]}>
         <View style={styles.brandGroup}>
           <AnimatedWssLogo size={40} unlocked showOrbit={false} />
-          <Text style={styles.title}>My Vault</Text>
+          <Text style={styles.title}>ZeroKeep</Text>
         </View>
 
         <View style={styles.modeChip}>

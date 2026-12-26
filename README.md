@@ -1,4 +1,4 @@
-# WSS Zero-Knowledge Vault
+# ZeroKeep
 
 Open-architecture, zero-knowledge personal password, payment card, crypto wallet, 2FA (TOTP), and private notes manager by **Web Social Studio**.
 

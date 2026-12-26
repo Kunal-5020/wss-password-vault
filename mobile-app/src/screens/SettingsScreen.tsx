@@ -453,7 +453,7 @@ export function SettingsScreen({
             Linking.openURL('https://websocialstudio.com/privacy').catch(() =>
               Alert.alert(
                 'Privacy & Data Safety',
-                'WSS Vault derives encryption keys locally on your device. Only ciphertext blobs leave your phone when Encrypted Cloud Sync is enabled.',
+                'ZeroKeep derives encryption keys locally on your device. Only ciphertext blobs leave your phone when Encrypted Cloud Sync is enabled.',
               ),
             )
           }

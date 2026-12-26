@@ -1,4 +1,4 @@
-# WSS Zero-Knowledge Vault — Mobile App UI & Animation Architecture Plan
+# ZeroKeep — Mobile App UI & Animation Architecture Plan
 
 ## 1. Brand Identity & Color System (Web Social Studio)
 Aligned with `https://www.websocialstudio.com`:

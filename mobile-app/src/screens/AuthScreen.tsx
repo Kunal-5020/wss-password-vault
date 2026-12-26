@@ -253,7 +253,7 @@ export function AuthScreen({
                   pointerEvents={step === 0 ? 'auto' : 'none'}
                 >
                   <View style={styles.introWrap}>
-                    <Text style={styles.introTitle}>WSS Zero-Knowledge Vault</Text>
+                    <Text style={styles.introTitle}>ZeroKeep</Text>
                     <Text style={styles.introSubtitle}>
                       Your passwords, 2FA codes, cards & crypto wallets — encrypted strictly on your
                       device before anything is saved.

@@ -1,4 +1,4 @@
-# WSS Zero-Knowledge Vault — Chrome & Edge Extension (MV3)
+# ZeroKeep — Chrome & Edge Extension (MV3)
 
 ## Load Locally in Chrome / Edge
 1. Open `chrome://extensions` (or `edge://extensions`).

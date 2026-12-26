@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "WSS Zero-Knowledge Vault",
+  "name": "ZeroKeep — Zero-Knowledge Vault",
   "version": "0.1.0",
   "description": "Floating zero-knowledge password, card, and wallet quick-copy & autofill pop-up for any website.",
   "permissions": ["activeTab", "scripting", "storage", "clipboardWrite"],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "WSS Vault"
+    "default_title": "ZeroKeep"
   }
 }

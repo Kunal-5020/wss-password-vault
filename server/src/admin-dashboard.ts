@@ -10,7 +10,7 @@ export function renderAdminDashboardHtml(adminEmailHint: string): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>WSS Vault — Admin Activity Console</title>
+  <title>ZeroKeep — Admin Activity Console</title>
   <style>
     :root {
       --bg: #08060E;
@@ -51,8 +51,8 @@ export function renderAdminDashboardHtml(adminEmailHint: string): string {
   <div class="wrap">
     <div class="top">
       <div>
-        <span class="badge">WEB SOCIAL STUDIO • ZERO-KNOWLEDGE ADMIN</span>
-        <h1>WSS Vault Activity &amp; Suggestions</h1>
+        <span class="badge">ZEROKEEP • ZERO-KNOWLEDGE ADMIN</span>
+        <h1>ZeroKeep Activity &amp; Suggestions</h1>
         <div class="sub">Configured Admin Email: <strong>${safeHint}</strong> &bull; Zero secrets/passwords are ever accessible here.</div>
       </div>
       <button id="refreshBtn" class="ghost hidden" onclick="loadStats()">Refresh</button>

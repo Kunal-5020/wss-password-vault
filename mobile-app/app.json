@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "WSS Password Vault",
-    "slug": "wss-password-vault",
+    "name": "ZeroKeep",
+    "slug": "zerokeep",
     "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -15,7 +15,7 @@
     "ios": {
       "bundleIdentifier": "com.websocialstudio.vault",
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Use Face ID to unlock your encrypted password vault.",
+        "NSFaceIDUsageDescription": "Use Face ID to unlock your encrypted ZeroKeep vault.",
         "ITSAppUsesNonExemptEncryption": false,
         "CADisableMinimumFrameDurationOnPhone": true
       }

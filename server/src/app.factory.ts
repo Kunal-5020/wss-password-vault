@@ -13,7 +13,7 @@ class HealthController {
 
   @Get()
   check() {
-    return { status: 'ok', service: 'wss-vault-api', redis: this.redis.status() };
+    return { status: 'ok', service: 'zerokeep-api', redis: this.redis.status() };
   }
 }
 

@@ -1,4 +1,4 @@
-# Security Policy — WSS Zero-Knowledge Vault
+# Security Policy — ZeroKeep
 
 ## Cryptographic Guarantees
 
