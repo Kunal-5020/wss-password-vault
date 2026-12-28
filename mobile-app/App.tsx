@@ -2,19 +2,31 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, StatusBar, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown } from 'react-native-reanimated';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { KeyboardAvoidingView, KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { exportTransferBackup, importTransferBackup } from './src/lib/backup-transfer';
-import type { MobileVaultItem } from './src/lib/mobile-vault-crypto';
+import { exportTransferBackup, importTransferBackupBundle } from './src/lib/backup-transfer';
+import type {
+  MobileVaultItem,
+  MobileVaultItemType,
+  VaultSection,
+} from './src/lib/mobile-vault-crypto';
 import {
   clearAllVaultData,
+  clearUnlockedMemoryCache,
   deleteMobileItem,
+  deleteVaultSection,
   importMobileItems,
+  importVaultSections,
   loadLocalProfile,
   loadMobileItems,
+  loadVaultSections,
+  moveItemsToSection,
+  renameVaultSection,
   saveMobileItem,
+  saveVaultSection,
   setupLocalVault,
   unlockDirectSession,
   unlockWithAppPassword,
@@ -37,10 +49,12 @@ import { AnimatedBackdrop } from './src/components/AnimatedBackdrop';
 import { AnimatedWssLogo } from './src/components/AnimatedWssLogo';
 import { EASE_OUT } from './src/components/Motion';
 import { TransferBackupModals } from './src/components/TransferBackupModals';
+import { VaultLoadingOverlay, VaultLoadingScreen } from './src/components/VaultLoadingScreen';
 import { triggerHaptic } from './src/components/VaultUI';
 import { BottomTabBar, type MainTabKey } from './src/navigation/BottomTabBar';
 import { AddSecretSheet } from './src/screens/AddSecretSheet';
 import { AuthScreen } from './src/screens/AuthScreen';
+import { AuthenticatorScreen } from './src/screens/AuthenticatorScreen';
 import { GeneratorScreen } from './src/screens/GeneratorScreen';
 import { PinUnlockScreen } from './src/screens/PinUnlockScreen';
 import { SecretDetailScreen } from './src/screens/SecretDetailScreen';
@@ -54,6 +68,19 @@ import {
   useWssTheme,
   type WssColorPalette,
 } from './src/theme/wss-theme';
+
+function resolveBiometricLabel(
+  types: LocalAuthentication.AuthenticationType[],
+  enrolledLevel: LocalAuthentication.SecurityLevel,
+): string {
+  const hasFace = types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION);
+  const hasFinger = types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT);
+  if (hasFinger && hasFace) return 'Fingerprint / Face ID';
+  if (hasFace) return 'Face ID';
+  if (hasFinger) return 'Fingerprint';
+  if (enrolledLevel !== LocalAuthentication.SecurityLevel.NONE) return 'Screen Lock';
+  return 'Screen Lock';
+}
 
 function VaultRoot() {
   const [settings, setSettings] = useState<VaultSettings>(DEFAULT_VAULT_SETTINGS);
@@ -78,10 +105,11 @@ function VaultShell({
   const { isDark, colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
   const [booting, setBooting] = useState(true);
+  const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [profile, setProfile] = useState<LocalVaultProfile | null>(null);
   const [session, setSession] = useState<MobileVaultSession | null>(null);
 
-  // Onboarding state (no account, just name + optional lock)
+  // Onboarding state (name optional — defaults cleanly and editable anytime in Settings)
   const [displayName, setDisplayName] = useState('');
   const [lockMode, setLockMode] = useState<AppLockMode>('NONE');
   const [appPassword, setAppPassword] = useState('');
@@ -91,35 +119,56 @@ function VaultShell({
 
   const [activeTab, setActiveTab] = useState<MainTabKey>('VAULT');
   const [items, setItems] = useState<MobileVaultItem[]>([]);
+  const [sections, setSections] = useState<VaultSection[]>([]);
   const [pinned, setPinned] = useState<MobileVaultItem | null>(null);
   const [selectedItem, setSelectedItem] = useState<MobileVaultItem | null>(null);
   const [editingItem, setEditingItem] = useState<MobileVaultItem | null>(null);
+  const [sheetPreset, setSheetPreset] = useState<{
+    type?: MobileVaultItemType;
+    sectionId?: string;
+  }>({});
   const [showAddSheet, setShowAddSheet] = useState(false);
   const [transferModal, setTransferModal] = useState<'export' | 'import' | null>(null);
 
   const [biometricsAvailable, setBiometricsAvailable] = useState(false);
+  const [biometricLabel, setBiometricLabel] = useState('Screen Lock');
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
   const [privacyShield, setPrivacyShield] = useState(false);
+
   const backgroundAtRef = useRef<number | null>(null);
+  const wentToBackgroundRef = useRef(false);
+  const biometricAuthInProgressRef = useRef(false);
+  const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback(async (active: MobileVaultSession) => {
-    const loaded = await loadMobileItems(active);
-    setItems(loaded);
-    setSelectedItem((curr) => (curr ? loaded.find((x) => x.id === curr.id) ?? null : null));
+    const [loadedItems, loadedSections] = await Promise.all([
+      loadMobileItems(active),
+      loadVaultSections(active),
+    ]);
+    setItems(loadedItems);
+    setSections(loadedSections);
+    setSelectedItem((curr) => (curr ? loadedItems.find((x) => x.id === curr.id) ?? null : null));
   }, []);
 
   useEffect(() => {
     Promise.all([
       loadVaultSettings(),
       loadLocalProfile(),
-      LocalAuthentication.hasHardwareAsync()
-        .then(async (has) => (has ? LocalAuthentication.isEnrolledAsync() : false))
-        .catch(() => false),
+      LocalAuthentication.hasHardwareAsync().catch(() => false),
+      LocalAuthentication.isEnrolledAsync().catch(() => false),
+      LocalAuthentication.supportedAuthenticationTypesAsync().catch(() => []),
+      LocalAuthentication.getEnrolledLevelAsync().catch(
+        () => LocalAuthentication.SecurityLevel.NONE,
+      ),
     ])
-      .then(async ([loadedSettings, loadedProfile, bioOk]) => {
+      .then(async ([loadedSettings, loadedProfile, hasHw, isEnrolled, authTypes, secLevel]) => {
         setSettings(loadedSettings);
         setProfile(loadedProfile);
-        setBiometricsAvailable(bioOk);
+
+        const canUseDeviceAuth =
+          (hasHw && isEnrolled) || secLevel !== LocalAuthentication.SecurityLevel.NONE;
+        setBiometricsAvailable(canUseDeviceAuth);
+        setBiometricLabel(resolveBiometricLabel(authTypes, secLevel));
 
         // Open directly if user chose No Lock
         if (loadedProfile && loadedProfile.lockMode === 'NONE') {
@@ -131,11 +180,19 @@ function VaultShell({
       .finally(() => setBooting(false));
   }, [refresh, setSettings]);
 
+  useEffect(() => {
+    return () => {
+      if (clipboardTimerRef.current) clearTimeout(clipboardTimerRef.current);
+    };
+  }, []);
+
   const lockVault = useCallback(async () => {
+    clearUnlockedMemoryCache();
     const refreshed = await loadLocalProfile();
     setProfile(refreshed);
     setSession(null);
     setItems([]);
+    setSections([]);
     setPinned(null);
     setSelectedItem(null);
     setEditingItem(null);
@@ -145,20 +202,32 @@ function VaultShell({
     setActiveTab('VAULT');
   }, []);
 
-  // Privacy Shield + Always Lock / Auto-Lock when leaving app
+  // Privacy Shield + Always Lock / Auto-Lock ONLY when truly backgrounding the app
+  // (never when OS biometric prompt or system Share sheet fires transient inactive/active)
   useEffect(() => {
     if (!session || !profile || profile.lockMode === 'NONE') {
       setPrivacyShield(false);
+      wentToBackgroundRef.current = false;
       return;
     }
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background' || nextState === 'inactive') {
+      if (biometricAuthInProgressRef.current) {
+        return;
+      }
+      if (nextState === 'background') {
+        wentToBackgroundRef.current = true;
         setPrivacyShield(true);
         backgroundAtRef.current = Date.now();
+      } else if (nextState === 'inactive') {
+        setPrivacyShield(true);
       } else if (nextState === 'active') {
         setPrivacyShield(false);
+        const actuallyLeftApp = wentToBackgroundRef.current;
         const start = backgroundAtRef.current;
+        wentToBackgroundRef.current = false;
         backgroundAtRef.current = null;
+        if (!actuallyLeftApp) return;
+
         if (profile.alwaysLock) {
           lockVault().catch(() => undefined);
           return;
@@ -180,26 +249,48 @@ function VaultShell({
     await saveVaultSettings(next);
   }
 
+  async function runBiometricPrompt(promptMessage: string) {
+    biometricAuthInProgressRef.current = true;
+    try {
+      return await LocalAuthentication.authenticateAsync({
+        promptMessage,
+        cancelLabel: 'Cancel',
+      });
+    } finally {
+      // Keep suppressed briefly so post-prompt AppState 'active' never triggers a false re-lock
+      setTimeout(() => {
+        biometricAuthInProgressRef.current = false;
+        wentToBackgroundRef.current = false;
+        backgroundAtRef.current = null;
+      }, 900);
+    }
+  }
+
   async function handleCompleteOnboarding() {
     setError(null);
     setLoading(true);
     try {
       if (lockMode === 'DEVICE') {
-        const auth = await LocalAuthentication.authenticateAsync({
-          promptMessage: 'Confirm Screen Lock / Fingerprint for ZeroKeep',
-          cancelLabel: 'Cancel',
-        });
+        const auth = await runBiometricPrompt(`Confirm ${biometricLabel} for ZeroKeep`);
         if (!auth.success) {
-          setError('Screen lock confirmation cancelled. You can choose No Lock or App Password.');
+          setError(`${biometricLabel} confirmation cancelled. Choose a lock option below.`);
           return;
         }
       }
 
+      setBusyMessage(
+        lockMode === 'PASSWORD'
+          ? 'Securing your App Lock Password...'
+          : 'Initializing encrypted vault...',
+      );
       const nextSession = await setupLocalVault({
         displayName,
         lockMode,
         appPassword: lockMode === 'PASSWORD' ? appPassword : undefined,
-        biometricsEnabled: lockMode === 'PASSWORD' ? enableBioWithPw && biometricsAvailable : lockMode === 'DEVICE',
+        biometricsEnabled:
+          lockMode === 'PASSWORD'
+            ? enableBioWithPw && biometricsAvailable
+            : lockMode === 'DEVICE',
       });
       setProfile(await loadLocalProfile());
       setSession(nextSession);
@@ -210,12 +301,14 @@ function VaultShell({
       setError(err instanceof Error ? err.message : 'Could not initialize ZeroKeep.');
     } finally {
       setLoading(false);
+      setBusyMessage(null);
     }
   }
 
   async function handleUnlockWithPassword(pw: string) {
     setError(null);
     setLoading(true);
+    setBusyMessage('Verifying App Lock Password...');
     try {
       const unlocked = await unlockWithAppPassword(pw);
       setProfile(await loadLocalProfile());
@@ -227,6 +320,7 @@ function VaultShell({
       setError(err instanceof Error ? err.message : 'Incorrect password');
     } finally {
       setLoading(false);
+      setBusyMessage(null);
     }
   }
 
@@ -234,16 +328,14 @@ function VaultShell({
     setError(null);
     setLoading(true);
     try {
-      const auth = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Unlock ZeroKeep',
-        cancelLabel: 'Cancel',
-      });
+      const auth = await runBiometricPrompt(`Unlock ZeroKeep with ${biometricLabel}`);
       if (!auth.success) {
         if (profile?.lockMode === 'DEVICE') {
-          setError('Unlock cancelled. Tap below to verify with your fingerprint or screen lock.');
+          setError(`${biometricLabel} cancelled. Tap below to try again.`);
         }
         return;
       }
+      setBusyMessage('Decrypting local vault...');
       const unlocked = await unlockWithDeviceSecurity();
       setProfile(await loadLocalProfile());
       setSession(unlocked);
@@ -253,22 +345,32 @@ function VaultShell({
       Alert.alert('Unlock Unavailable', err instanceof Error ? err.message : 'Unable to unlock.');
     } finally {
       setLoading(false);
+      setBusyMessage(null);
     }
   }
 
   async function copySecret(label: string, val?: string) {
     if (!val) return;
+    if (clipboardTimerRef.current) {
+      clearTimeout(clipboardTimerRef.current);
+      clipboardTimerRef.current = null;
+    }
+
     await Clipboard.setStringAsync(val);
     triggerHaptic('success');
     if (settings.clipboardClearEnabled) {
       setCopiedMsg(`${label} copied • auto-clears in 30s`);
-      setTimeout(() => {
+      clipboardTimerRef.current = setTimeout(() => {
         Clipboard.setStringAsync('').catch(() => undefined);
         setCopiedMsg(null);
+        clipboardTimerRef.current = null;
       }, 30_000);
     } else {
       setCopiedMsg(`${label} copied to clipboard`);
-      setTimeout(() => setCopiedMsg(null), 4000);
+      clipboardTimerRef.current = setTimeout(() => {
+        setCopiedMsg(null);
+        clipboardTimerRef.current = null;
+      }, 4000);
     }
   }
 
@@ -283,16 +385,19 @@ function VaultShell({
 
   if (booting) {
     return (
-      <View style={styles.bootScreen}>
+      <View style={{ flex: 1 }}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
-        <AnimatedWssLogo size={108} showOrbit />
+        <VaultLoadingScreen
+          message="Preparing your encrypted vault..."
+          backgroundTheme={settings.backgroundTheme}
+        />
       </View>
     );
   }
 
   if (!profile) {
     return (
-      <>
+      <View style={{ flex: 1 }}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
         <AuthScreen
           backgroundTheme={settings.backgroundTheme}
@@ -303,6 +408,7 @@ function VaultShell({
           appPassword={appPassword}
           onAppPasswordChange={setAppPassword}
           biometricsAvailable={biometricsAvailable}
+          biometricLabel={biometricLabel}
           enableBiometricsWithPassword={enableBioWithPw}
           onToggleBiometricsWithPassword={setEnableBioWithPw}
           loading={loading}
@@ -310,31 +416,35 @@ function VaultShell({
           onClearError={() => setError(null)}
           onCompleteSetup={handleCompleteOnboarding}
         />
-      </>
+        <VaultLoadingOverlay visible={Boolean(busyMessage)} message={busyMessage ?? ''} />
+      </View>
     );
   }
 
   if (!session) {
     return (
-      <>
+      <View style={{ flex: 1 }}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
         <PinUnlockScreen
           profile={profile}
           backgroundTheme={settings.backgroundTheme}
+          biometricLabel={biometricLabel}
+          deviceSecurityAvailable={biometricsAvailable}
           loading={loading}
           error={error}
           onUnlockWithPassword={handleUnlockWithPassword}
           onUnlockWithDevice={handleUnlockWithDevice}
         />
-      </>
+        <VaultLoadingOverlay visible={Boolean(busyMessage)} message={busyMessage ?? ''} />
+      </View>
     );
   }
 
   return (
     <Animated.View
-      entering={FadeIn.duration(480).easing(EASE_OUT)}
-      exiting={FadeOut.duration(360).easing(EASE_OUT)}
-      style={{ flex: 1 }}
+      entering={FadeIn.duration(260).easing(EASE_OUT)}
+      exiting={FadeOut.duration(180).easing(EASE_OUT)}
+      style={styles.container}
     >
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
@@ -345,8 +455,8 @@ function VaultShell({
 
         {copiedMsg && (
           <Animated.View
-            entering={FadeInDown.duration(300).easing(EASE_OUT)}
-            exiting={FadeOutDown.duration(220).easing(EASE_OUT)}
+            entering={FadeInDown.duration(220).easing(EASE_OUT)}
+            exiting={FadeOutDown.duration(160).easing(EASE_OUT)}
             style={styles.toastBanner}
           >
             <Ionicons name="checkmark-circle" size={16} color={colors.success} />
@@ -354,22 +464,61 @@ function VaultShell({
           </Animated.View>
         )}
 
-        <View style={styles.tabBody}>
-          {activeTab === 'VAULT' && (
+        <KeyboardAvoidingView
+          behavior="padding"
+          enabled={!showAddSheet && transferModal === null && !selectedItem}
+          style={styles.tabBody}
+        >
+          <View style={styles.tabBody}>
+            {activeTab === 'VAULT' && (
             <VaultHomeScreen
               session={session}
               items={items}
+              sections={sections}
               pinned={pinned}
               onDismissPin={() => setPinned(null)}
               onCopy={copySecret}
               onSelectItem={setSelectedItem}
-              onOpenAdd={() => {
+              onOpenAdd={(opts) => {
                 setEditingItem(null);
+                setSheetPreset({
+                  type: opts?.presetType ?? 'LOGIN',
+                  sectionId: opts?.sectionId,
+                });
                 setShowAddSheet(true);
               }}
               onOpenImport={() => setTransferModal('import')}
+              onCreateSection={async (params) => {
+                const created = await saveVaultSection(session, params);
+                await refresh(session);
+                return created;
+              }}
+              onRenameSection={async (id, name) => {
+                await renameVaultSection(session, id, name);
+                await refresh(session);
+              }}
+              onDeleteSection={async (id) => {
+                await deleteVaultSection(session, id);
+                await refresh(session);
+              }}
+              onMoveItemsToSection={async (itemIds, targetSectionId) => {
+                await moveItemsToSection(session, itemIds, targetSectionId);
+                await refresh(session);
+              }}
               onLockNow={() => lockVault().catch(() => undefined)}
-              onOpenLockSettings={() => setActiveTab('SETTINGS')}
+            />
+          )}
+
+          {activeTab === 'AUTHENTICATOR' && (
+            <AuthenticatorScreen
+              items={items}
+              onCopy={copySecret}
+              onSelectItem={setSelectedItem}
+              onAddAuthenticator={() => {
+                setEditingItem(null);
+                setSheetPreset({ type: 'AUTHENTICATOR', sectionId: undefined });
+                setShowAddSheet(true);
+              }}
             />
           )}
 
@@ -385,55 +534,73 @@ function VaultShell({
               profile={profile}
               settings={settings}
               biometricsAvailable={biometricsAvailable}
+              biometricLabel={biometricLabel}
               onUpdateSettings={updateSettings}
               onUpdateProfileName={async (name) => {
                 const updatedProfile = await updateLocalDisplayName(name);
                 setProfile(updatedProfile);
-                setSession((prev) => (prev ? { ...prev, displayName: updatedProfile.displayName } : prev));
+                setSession((prev) =>
+                  prev ? { ...prev, displayName: updatedProfile.displayName } : prev,
+                );
               }}
               onUpdateLock={async (params) => {
-                const updated = await updateAppLockSettings(params);
-                setProfile(updated);
-                setSession((prev) =>
-                  prev
-                    ? { ...prev, lockMode: updated.lockMode, alwaysLock: updated.alwaysLock }
-                    : prev,
-                );
-                triggerHaptic('success');
+                setBusyMessage('Updating app lock settings...');
+                try {
+                  const updated = await updateAppLockSettings(params);
+                  setProfile(updated);
+                  setSession((prev) =>
+                    prev
+                      ? { ...prev, lockMode: updated.lockMode, alwaysLock: updated.alwaysLock }
+                      : prev,
+                  );
+                  triggerHaptic('success');
+                } finally {
+                  setBusyMessage(null);
+                }
               }}
               onOpenExport={() => setTransferModal('export')}
               onOpenImport={() => setTransferModal('import')}
               onLockVault={() => lockVault().catch(() => undefined)}
               onResetAllData={async () => {
-                await clearAllVaultData();
-                setDisplayName('');
-                setAppPassword('');
-                setLockMode('NONE');
-                setProfile(null);
-                setSession(null);
-                setItems([]);
-                setPinned(null);
-                setSelectedItem(null);
-                setActiveTab('VAULT');
+                setBusyMessage('Wiping encrypted vault...');
+                try {
+                  await clearAllVaultData();
+                  setDisplayName('');
+                  setAppPassword('');
+                  setLockMode('NONE');
+                  setProfile(null);
+                  setSession(null);
+                  setItems([]);
+                  setSections([]);
+                  setPinned(null);
+                  setSelectedItem(null);
+                  setActiveTab('VAULT');
+                } finally {
+                  setBusyMessage(null);
+                }
               }}
             />
           )}
-        </View>
+          </View>
 
-        <BottomTabBar
-          active={activeTab}
-          securityBadge={securityIssueCount}
-          onSelect={setActiveTab}
-        />
+          <BottomTabBar
+            active={activeTab}
+            securityBadge={securityIssueCount}
+            onSelect={setActiveTab}
+          />
+        </KeyboardAvoidingView>
+      </SafeAreaView>
 
-        <SecretDetailScreen
+      <SecretDetailScreen
           item={selectedItem}
+          sections={sections}
           onClose={() => setSelectedItem(null)}
           onCopy={copySecret}
           onPin={setPinned}
           onEdit={(item) => {
             setSelectedItem(null);
             setEditingItem(item);
+            setSheetPreset({});
             setShowAddSheet(true);
           }}
           onDelete={async (id) => {
@@ -446,9 +613,13 @@ function VaultShell({
         <AddSecretSheet
           visible={showAddSheet}
           editingItem={editingItem}
+          presetType={sheetPreset.type}
+          presetSectionId={sheetPreset.sectionId}
+          sections={sections}
           onClose={() => {
             setShowAddSheet(false);
             setEditingItem(null);
+            setSheetPreset({});
           }}
           onSave={async (draft, editingId) => {
             if (editingId) {
@@ -464,22 +635,24 @@ function VaultShell({
           mode={transferModal}
           itemCount={items.length}
           onClose={() => setTransferModal(null)}
-          onGenerateExport={(pass) => exportTransferBackup(items, pass)}
+          onGenerateExport={(pass) => exportTransferBackup(items, pass, sections)}
           onImportBackup={async (rawJson, pass) => {
-            const restored = await importTransferBackup(rawJson, pass);
-            const result = await importMobileItems(session, restored);
+            const restored = await importTransferBackupBundle(rawJson, pass);
+            await importVaultSections(session, restored.sections);
+            const result = await importMobileItems(session, restored.items);
             await refresh(session);
             return result;
           }}
         />
 
-        {privacyShield && (
-          <View style={styles.privacyShield}>
-            <AnimatedWssLogo size={110} showOrbit={false} />
-            <Text style={styles.privacyShieldTitle}>ZeroKeep Protected</Text>
-          </View>
-        )}
-      </SafeAreaView>
+        <VaultLoadingOverlay visible={Boolean(busyMessage)} message={busyMessage ?? ''} />
+
+      {privacyShield && (
+        <View style={styles.privacyShield}>
+          <AnimatedWssLogo size={110} showOrbit={false} />
+          <Text style={styles.privacyShieldTitle}>ZeroKeep Protected</Text>
+        </View>
+      )}
     </Animated.View>
   );
 }
@@ -488,19 +661,15 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <VaultRoot />
+        <KeyboardProvider statusBarTranslucent navigationBarTranslucent preserveEdgeToEdge>
+          <VaultRoot />
+        </KeyboardProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
 }
 
 const createStyles = (c: WssColorPalette) => ({
-  bootScreen: {
-    flex: 1,
-    backgroundColor: c.bg,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-  },
   container: {
     flex: 1,
     backgroundColor: c.bg,
@@ -512,7 +681,7 @@ const createStyles = (c: WssColorPalette) => ({
     position: 'absolute' as const,
     top: 46,
     alignSelf: 'center' as const,
-    zIndex: 50,
+    zIndex: 180,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 7,
@@ -536,7 +705,7 @@ const createStyles = (c: WssColorPalette) => ({
     bottom: 0,
     left: 0,
     backgroundColor: c.bg,
-    zIndex: 100,
+    zIndex: 250,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     gap: 14,

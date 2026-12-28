@@ -1,49 +1,109 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Dimensions,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
+  BackHandler,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, {
   cancelAnimation,
   Extrapolation,
+  FadeInDown,
   interpolate,
   ReduceMotion,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
   withSpring,
+  withTiming,
 } from 'react-native-reanimated';
-import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import {
+  KeyboardAvoidingView,
+  useKeyboardState,
+} from 'react-native-keyboard-controller';
 import { scheduleOnRN } from 'react-native-worklets';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   generateMobileStrongPassword,
+  type CustomFieldKind,
+  type CustomVaultField,
   type MobileVaultItem,
   type MobileVaultItemType,
+  type VaultSection,
 } from '../lib/mobile-vault-crypto';
+import { parseOtpAuthUri } from '../lib/totp';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
-import { projectVelocity, rubberbandClamp } from '../components/Motion';
+import { EASE_OUT, PressableScale, projectVelocity, rubberbandClamp } from '../components/Motion';
+import { QrScannerModal } from '../components/QrScannerModal';
 import { getPrimarySecret, ITEM_META } from '../components/SecretCard';
 import {
+  IconButton,
   PasswordStrengthBar,
   PrimaryGradientButton,
+  SecondaryButton,
   triggerHaptic,
   VaultTextField,
 } from '../components/VaultUI';
+import { getSectionPathLabel } from './VaultHomeScreen';
 
-const SHEET_HEIGHT = Math.round(Dimensions.get('window').height * 0.85);
+const FIELD_TEMPLATES: Array<{
+  label: string;
+  kind: CustomFieldKind;
+  icon: keyof typeof Ionicons.glyphMap;
+}> = [
+  { label: 'Account No.', kind: 'ACCOUNT', icon: 'business-outline' },
+  { label: 'NetBanking Pass', kind: 'SECRET', icon: 'key-outline' },
+  { label: 'Card Number', kind: 'CARD', icon: 'card-outline' },
+  { label: 'PIN', kind: 'PIN', icon: 'keypad-outline' },
+  { label: '2FA Key', kind: 'TOTP', icon: 'timer-outline' },
+  { label: 'Custom Field', kind: 'TEXT', icon: 'add-circle-outline' },
+];
+
+function deriveSmartTitle(
+  type: MobileVaultItemType,
+  explicitTitle: string,
+  username: string,
+  secretValue: string,
+  extraNote: string,
+): string {
+  const clean = explicitTitle.trim();
+  if (clean) return clean;
+
+  if (type === 'LOGIN') {
+    const u = username.trim();
+    if (u.includes('@')) {
+      const domain = u.split('@')[1]?.split('.')[0];
+      if (domain) return domain.charAt(0).toUpperCase() + domain.slice(1);
+    }
+    if (u) return u;
+    return 'Login';
+  }
+  if (type === 'AUTHENTICATOR') {
+    return username.trim() || '2FA Authenticator';
+  }
+  if (type === 'CARD') {
+    const digits = secretValue.replace(/\s+/g, '');
+    return digits.length >= 4 ? `Card •••• ${digits.slice(-4)}` : 'Payment Card';
+  }
+  if (type === 'WALLET') {
+    return username.trim() ? `Wallet ${username.trim().slice(0, 8)}...` : 'Crypto Wallet';
+  }
+  const firstLine = extraNote.trim().split('\n')[0]?.slice(0, 28);
+  return firstLine || 'Private Note';
+}
 
 interface AddSecretSheetProps {
   visible: boolean;
   editingItem?: MobileVaultItem | null;
+  presetType?: MobileVaultItemType;
+  presetSectionId?: string;
+  sections: VaultSection[];
   onClose: () => void;
   onSave: (
     draft: Omit<MobileVaultItem, 'id' | 'updatedAt'>,
@@ -52,64 +112,152 @@ interface AddSecretSheetProps {
 }
 
 /**
- * Apple-style interruptible drag-to-dismiss bottom sheet with velocity projection
- * and rubber-band top resistance running strictly on the Reanimated UI thread.
+ * Progressive entry sheet powered by `react-native-keyboard-controller`
+ * (`KeyboardAvoidingView` + `KeyboardAwareScrollView`) for identical frame-synced
+ * keyboard avoidance across Android 10–15 (adjustResize + edge-to-edge) and iOS.
  */
 export function AddSecretSheet({
   visible,
   editingItem = null,
+  presetType = 'LOGIN',
+  presetSectionId,
+  sections,
   onClose,
   onSave,
 }: AddSecretSheetProps) {
-  const { colors } = useWssTheme();
+  const { isDark, colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
   const reduced = useReducedMotion();
+  const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardState((s) => s.isVisible);
+  const { height: windowHeight } = useWindowDimensions();
+  const defaultSheetHeight = Math.max(420, Math.round(windowHeight * 0.85));
+
+  const [rendered, setRendered] = useState(visible);
   const [newType, setNewType] = useState<MobileVaultItemType>('LOGIN');
   const [title, setTitle] = useState('');
+  const [accountTag, setAccountTag] = useState('');
+  const [sectionId, setSectionId] = useState<string | undefined>(undefined);
+  const [showSectionPicker, setShowSectionPicker] = useState(false);
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+
   const [username, setUsername] = useState('');
   const [secretValue, setSecretValue] = useState('');
+  const [cvv, setCvv] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
   const [extraNote, setExtraNote] = useState('');
+  const [customFields, setCustomFields] = useState<CustomVaultField[]>([]);
   const [saving, setSaving] = useState(false);
 
-  const translateY = useSharedValue(SHEET_HEIGHT);
+  const translateY = useSharedValue(defaultSheetHeight);
   const contextY = useSharedValue(0);
+  const measuredSheetHeight = useSharedValue(defaultSheetHeight);
+
+  useEffect(() => {
+    if (visible) {
+      cancelAnimation(translateY);
+      setRendered(true);
+      setShowSectionPicker(false);
+      setShowQrScanner(false);
+      if (reduced) {
+        translateY.set(0);
+      } else {
+        translateY.set(defaultSheetHeight);
+        translateY.set(
+          withSpring(0, { duration: 420, dampingRatio: 0.94, reduceMotion: ReduceMotion.System }),
+        );
+      }
+
+      if (editingItem) {
+        setNewType(editingItem.type);
+        setTitle(editingItem.title);
+        setAccountTag(editingItem.accountTag ?? '');
+        setSectionId(editingItem.sectionId);
+        setUsername(
+          editingItem.type === 'CARD'
+            ? editingItem.expiry ?? ''
+            : editingItem.type === 'WALLET'
+              ? editingItem.walletAddress ?? ''
+              : editingItem.username ?? '',
+        );
+        setSecretValue(
+          editingItem.type === 'NOTE'
+            ? ''
+            : editingItem.type === 'AUTHENTICATOR'
+              ? editingItem.totpSecret ?? ''
+              : editingItem.type === 'CARD'
+                ? editingItem.cardNumber ?? ''
+                : editingItem.type === 'WALLET'
+                  ? editingItem.seedPhrase ?? ''
+                  : editingItem.password ?? '',
+        );
+        setCvv(editingItem.cvv ?? '');
+        setTotpSecret(editingItem.totpSecret ?? '');
+        setExtraNote(editingItem.notes ?? '');
+        setCustomFields(editingItem.customFields ? [...editingItem.customFields] : []);
+        setShowMoreOptions(
+          Boolean(
+            editingItem.notes ||
+              editingItem.sectionId ||
+              editingItem.accountTag ||
+              editingItem.totpSecret ||
+              editingItem.walletAddress ||
+              (editingItem.customFields && editingItem.customFields.length > 0),
+          ),
+        );
+      } else {
+        setNewType(presetType);
+        setTitle('');
+        setAccountTag('');
+        setSectionId(presetSectionId);
+        setUsername('');
+        setSecretValue('');
+        setCvv('');
+        setTotpSecret('');
+        setExtraNote('');
+        setCustomFields([]);
+        setShowMoreOptions(false);
+      }
+      return;
+    }
+
+    if (!rendered) return;
+    if (reduced) {
+      setRendered(false);
+      return;
+    }
+    translateY.set(
+      withTiming(defaultSheetHeight, { duration: 220, easing: EASE_OUT }, (finished) => {
+        if (finished) scheduleOnRN(setRendered, false);
+      }),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingItem, presetSectionId, presetType, reduced, visible]);
+
+  function dismissSmooth() {
+    if (saving || showQrScanner) return;
+    if (reduced) {
+      onClose();
+      return;
+    }
+    translateY.set(
+      withTiming(measuredSheetHeight.get(), { duration: 220, easing: EASE_OUT }, (finished) => {
+        if (finished) scheduleOnRN(onClose);
+      }),
+    );
+  }
 
   useEffect(() => {
     if (!visible) return;
-    if (reduced) {
-      translateY.set(0);
-    } else {
-      translateY.set(SHEET_HEIGHT);
-      translateY.set(
-        withSpring(0, { duration: 480, dampingRatio: 0.92, reduceMotion: ReduceMotion.System }),
-      );
-    }
-
-    if (editingItem) {
-      setNewType(editingItem.type);
-      setTitle(editingItem.title);
-      setUsername(
-        editingItem.type === 'CARD'
-          ? editingItem.expiry ?? ''
-          : editingItem.type === 'WALLET'
-            ? editingItem.walletAddress ?? ''
-            : editingItem.username ?? '',
-      );
-      setSecretValue(
-        editingItem.type === 'NOTE' ? '' : getPrimarySecret(editingItem) ?? '',
-      );
-      setTotpSecret(editingItem.totpSecret ?? '');
-      setExtraNote(editingItem.notes ?? '');
-    } else {
-      setNewType('LOGIN');
-      setTitle('');
-      setUsername('');
-      setSecretValue('');
-      setTotpSecret('');
-      setExtraNote('');
-    }
-  }, [editingItem, reduced, translateY, visible]);
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showQrScanner) return false;
+      dismissSmooth();
+      return true;
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, saving, showQrScanner]);
 
   const panGesture = useMemo(
     () =>
@@ -121,16 +269,18 @@ export function AddSecretSheet({
         })
         .onUpdate((e) => {
           const next = contextY.get() + e.translationY;
-          translateY.set(next >= 0 ? next : rubberbandClamp(next, SHEET_HEIGHT));
+          const h = Math.max(320, measuredSheetHeight.get());
+          translateY.set(next >= 0 ? next : rubberbandClamp(next, h));
         })
         .onEnd((e) => {
+          const h = Math.max(320, measuredSheetHeight.get());
           const projected = translateY.get() + projectVelocity(e.velocityY);
-          if (projected > SHEET_HEIGHT * 0.36) {
+          if (projected > h * 0.34) {
             translateY.set(
               withSpring(
-                SHEET_HEIGHT,
+                h,
                 {
-                  duration: 420,
+                  duration: 360,
                   dampingRatio: 1,
                   velocity: e.velocityY,
                   overshootClamping: true,
@@ -142,12 +292,12 @@ export function AddSecretSheet({
             );
           } else {
             translateY.set(
-              withSpring(0, { duration: 420, dampingRatio: 0.85, velocity: e.velocityY }),
+              withSpring(0, { duration: 380, dampingRatio: 0.86, velocity: e.velocityY }),
             );
             scheduleOnRN(Haptics.impactAsync, Haptics.ImpactFeedbackStyle.Light);
           }
         }),
-    [contextY, onClose, translateY],
+    [contextY, measuredSheetHeight, onClose, translateY],
   );
 
   const sheetAnimatedStyle = useAnimatedStyle(() => ({
@@ -155,13 +305,76 @@ export function AddSecretSheet({
   }));
 
   const backdropAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateY.get(), [0, SHEET_HEIGHT], [1, 0], Extrapolation.CLAMP),
+    opacity: interpolate(
+      translateY.get(),
+      [0, Math.max(320, measuredSheetHeight.get())],
+      [1, 0],
+      Extrapolation.CLAMP,
+    ),
   }));
 
+  function handleQrScanned(rawData: string) {
+    const parsed = parseOtpAuthUri(rawData);
+    if (parsed.secret) {
+      setSecretValue(parsed.secret);
+    } else {
+      setSecretValue(rawData.trim());
+    }
+    if (parsed.issuer && !title.trim()) {
+      setTitle(
+        parsed.accountName ? `${parsed.issuer} (${parsed.accountName})` : parsed.issuer,
+      );
+    } else if (parsed.accountName && !title.trim()) {
+      setTitle(parsed.accountName);
+    }
+    if (parsed.accountName && !username.trim()) {
+      setUsername(parsed.accountName);
+    }
+  }
+
+  function addExtraField(label: string, kind: CustomFieldKind) {
+    triggerHaptic('light');
+    setCustomFields((prev) => [
+      ...prev,
+      {
+        id: `cf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        value: '',
+        kind,
+      },
+    ]);
+  }
+
+  function updateExtraField(id: string, patch: Partial<CustomVaultField>) {
+    setCustomFields((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  }
+
+  function removeExtraField(id: string) {
+    triggerHaptic('selection');
+    setCustomFields((prev) => prev.filter((f) => f.id !== id));
+  }
+
+  const canSave =
+    newType === 'NOTE'
+      ? Boolean(title.trim() || extraNote.trim())
+      : Boolean(title.trim() || username.trim() || secretValue.trim());
+
   async function handleSubmit() {
-    if (!title.trim() || saving) return;
+    if (!canSave || saving) return;
     setSaving(true);
     try {
+      const cleanedFields = customFields
+        .map((f) => ({ ...f, label: f.label.trim() || 'Field', value: f.value }))
+        .filter((f) => f.value.trim().length > 0);
+
+      const resolvedTitle = deriveSmartTitle(
+        newType,
+        title,
+        username,
+        secretValue,
+        extraNote,
+      );
+
       const prevHistory = editingItem?.history ?? [];
       const prevSecret = editingItem ? getPrimarySecret(editingItem) : undefined;
       const nextVersion = editingItem ? editingItem.version + 1 : 1;
@@ -181,18 +394,43 @@ export function AddSecretSheet({
         {
           version: nextVersion,
           type: newType,
-          title: title.trim(),
-          category: newType === 'CARD' ? 'Finance' : newType === 'WALLET' ? 'Crypto' : 'Work',
+          title: resolvedTitle,
+          category:
+            newType === 'CARD'
+              ? 'Finance'
+              : newType === 'WALLET'
+                ? 'Crypto'
+                : newType === 'AUTHENTICATOR'
+                  ? '2FA'
+                  : 'Work',
+          accountTag: accountTag.trim() || undefined,
+          sectionId,
+          issuer: newType === 'AUTHENTICATOR' ? resolvedTitle : undefined,
           ...(newType === 'LOGIN'
             ? {
-                username,
-                password: secretValue,
+                username: username.trim() || undefined,
+                password: secretValue || undefined,
                 totpSecret: totpSecret.trim() || undefined,
               }
             : {}),
-          ...(newType === 'CARD' ? { cardNumber: secretValue, expiry: username } : {}),
-          ...(newType === 'WALLET' ? { walletAddress: username, seedPhrase: secretValue } : {}),
-          notes: extraNote || undefined,
+          ...(newType === 'AUTHENTICATOR'
+            ? {
+                username: username.trim() || undefined,
+                totpSecret: parseOtpAuthUri(secretValue).secret || undefined,
+              }
+            : {}),
+          ...(newType === 'CARD'
+            ? {
+                cardNumber: secretValue || undefined,
+                expiry: username.trim() || undefined,
+                cvv: cvv.trim() || undefined,
+              }
+            : {}),
+          ...(newType === 'WALLET'
+            ? { walletAddress: username.trim() || undefined, seedPhrase: secretValue || undefined }
+            : {}),
+          notes: extraNote.trim() || undefined,
+          customFields: cleanedFields.length > 0 ? cleanedFields : undefined,
           history: nextHistory,
         },
         editingItem?.id,
@@ -204,160 +442,467 @@ export function AddSecretSheet({
     }
   }
 
+  if (!rendered) return null;
+
+  const currentSectionLabel = getSectionPathLabel(sectionId, sections) ?? 'Root (No Section)';
+
   return (
-    <Modal visible={visible} animationType="none" transparent onRequestClose={onClose}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
-        <KeyboardAvoidingView
-          style={styles.modalBackdropWrap}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <View style={styles.overlayRoot}>
+      <Animated.View style={[styles.backdropDim, backdropAnimatedStyle]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={dismissSmooth} />
+      </Animated.View>
+
+      <KeyboardAvoidingView
+        behavior="padding"
+        style={[styles.modalBackdropWrap, { paddingTop: insets.top + 8 }]}
+        pointerEvents="box-none"
+      >
+        <Animated.View
+          onLayout={(e) => {
+            const h = Math.round(e.nativeEvent.layout.height);
+            if (h > 0) measuredSheetHeight.set(h);
+          }}
+          style={[
+            styles.sheet,
+            {
+              maxHeight: keyboardVisible ? '98%' : '88%',
+              backgroundColor: isDark ? '#110E1D' : '#FFFFFF',
+              paddingBottom: keyboardVisible ? 12 : Math.max(20, insets.bottom + 12),
+            },
+            sheetAnimatedStyle,
+          ]}
         >
-          <Animated.View style={[styles.backdropDim, backdropAnimatedStyle]}>
-            <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-          </Animated.View>
-
-          <Animated.View style={[styles.sheet, sheetAnimatedStyle]}>
-            <GestureDetector gesture={panGesture}>
-              <View style={styles.dragZone}>
-                <View style={styles.sheetHandle} />
-                <View style={styles.sheetHeader}>
-                  <Text style={styles.sheetTitle}>
-                    {editingItem ? 'Edit Encrypted Secret' : 'New Encrypted Secret'}
-                  </Text>
-                  <Pressable onPress={onClose} hitSlop={12}>
-                    <Ionicons name="close" size={22} color={colors.textMuted} />
-                  </Pressable>
-                </View>
+          <GestureDetector gesture={panGesture}>
+            <View style={styles.dragZone}>
+              <View style={styles.sheetHandle} />
+              <View style={styles.sheetHeader}>
+                <Text style={styles.sheetTitle}>
+                  {editingItem ? 'Edit Entry' : 'Quick Add'}
+                </Text>
+                <IconButton
+                  icon="close"
+                  size={20}
+                  color={colors.textMuted}
+                  accessibilityLabel="Close secret editor"
+                  onPress={dismissSmooth}
+                />
               </View>
-            </GestureDetector>
+            </View>
+          </GestureDetector>
 
+          <ScrollView
+            contentContainerStyle={{ gap: 12, paddingBottom: 8 }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {/* Type Switcher */}
             <ScrollView
-              contentContainerStyle={{ gap: 12, paddingBottom: 8 }}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}
             >
-              <View style={styles.filterRow}>
-                {(['LOGIN', 'CARD', 'WALLET', 'NOTE'] as MobileVaultItemType[]).map((t) => {
+              {(['LOGIN', 'AUTHENTICATOR', 'CARD', 'WALLET', 'NOTE'] as MobileVaultItemType[]).map(
+                (t) => {
                   const active = newType === t;
                   return (
-                    <Pressable
+                    <PressableScale
                       key={t}
+                      hitSlop={6}
+                      accessibilityLabel={`Select ${ITEM_META[t].label}`}
                       onPress={() => {
                         triggerHaptic('selection');
                         setNewType(t);
                       }}
-                      hitSlop={6}
                       style={[styles.filterPill, active && styles.filterPillActive]}
                     >
                       <Text style={[styles.filterText, active && styles.filterTextActive]}>
                         {ITEM_META[t].label}
                       </Text>
-                    </Pressable>
+                    </PressableScale>
                   );
-                })}
-              </View>
+                },
+              )}
+            </ScrollView>
 
-              <VaultTextField
-                label="Title"
-                icon="bookmark-outline"
-                placeholder="e.g. LinkedIn, Bitget, HDFC Card"
-                value={title}
-                onChangeText={setTitle}
-                autoCapitalize="words"
-              />
-
-              {newType !== 'NOTE' && (
+            {/* 1. LOGIN */}
+            {newType === 'LOGIN' && (
+              <>
                 <VaultTextField
-                  label={
-                    newType === 'CARD'
-                      ? 'Expiry (MM/YY)'
-                      : newType === 'WALLET'
-                        ? 'Wallet Address'
-                        : 'Username / Email'
-                  }
+                  label="Login ID / Email / Username"
                   icon="person-outline"
-                  placeholder={
-                    newType === 'CARD'
-                      ? '08/29'
-                      : newType === 'WALLET'
-                        ? '0x...'
-                        : 'name@company.com'
-                  }
+                  placeholder="name@example.com"
                   value={username}
                   onChangeText={setUsername}
                 />
-              )}
-
-              {newType !== 'NOTE' && (
                 <View style={{ gap: 6 }}>
                   <VaultTextField
-                    label={
-                      newType === 'CARD'
-                        ? 'Card Number'
-                        : newType === 'WALLET'
-                          ? 'Seed Phrase / Private Key'
-                          : 'Password'
-                    }
+                    label="Password"
                     icon="key-outline"
-                    placeholder={
-                      newType === 'CARD'
-                        ? '4532 •••• •••• ••••'
-                        : newType === 'WALLET'
-                          ? '12 or 24 recovery words'
-                          : 'Enter or generate password'
-                    }
+                    placeholder="Enter or tap Generate"
                     value={secretValue}
                     onChangeText={setSecretValue}
-                    secureTextEntry={newType === 'LOGIN'}
-                    trailingAction={
-                      newType === 'LOGIN'
-                        ? {
-                            label: 'Generate',
-                            icon: 'sparkles-outline',
-                            onPress: () => setSecretValue(generateMobileStrongPassword(20)),
-                          }
-                        : undefined
-                    }
+                    secureTextEntry
+                    trailingAction={{
+                      label: 'Generate',
+                      icon: 'sparkles-outline',
+                      onPress: () => setSecretValue(generateMobileStrongPassword(20)),
+                    }}
                   />
-                  {newType === 'LOGIN' && <PasswordStrengthBar password={secretValue} />}
+                  <PasswordStrengthBar password={secretValue} />
                 </View>
-              )}
-
-              {newType === 'LOGIN' && (
                 <VaultTextField
-                  label="2FA / Authenticator Key (Optional)"
-                  icon="timer-outline"
-                  placeholder="Base32 secret or otpauth:// URL"
-                  value={totpSecret}
-                  onChangeText={setTotpSecret}
+                  label="Title (Optional)"
+                  icon="bookmark-outline"
+                  placeholder="Auto-filled if left blank (e.g. Gmail, LinkedIn)"
+                  value={title}
+                  onChangeText={setTitle}
+                  autoCapitalize="words"
                 />
-              )}
+              </>
+            )}
 
-              <VaultTextField
-                label="Secret Notes"
-                icon="document-text-outline"
-                placeholder="Optional recovery codes, PIN, or notes"
-                value={extraNote}
-                onChangeText={setExtraNote}
-                multiline
-                autoCapitalize="sentences"
-              />
+            {/* 2. AUTHENTICATOR */}
+            {newType === 'AUTHENTICATOR' && (
+              <>
+                <SecondaryButton
+                  icon="qr-code-outline"
+                  label="Scan 2FA QR Code with Camera"
+                  style={styles.qrBtn}
+                  onPress={() => setShowQrScanner(true)}
+                />
+                <VaultTextField
+                  label="2FA Setup Key / Code"
+                  icon="timer-outline"
+                  placeholder="Paste setup key or otpauth:// link"
+                  value={secretValue}
+                  onChangeText={setSecretValue}
+                />
+                <VaultTextField
+                  label="App / Account Name"
+                  icon="bookmark-outline"
+                  placeholder="e.g. Google, GitHub, Binance"
+                  value={title}
+                  onChangeText={setTitle}
+                  autoCapitalize="words"
+                />
+              </>
+            )}
 
-              <PrimaryGradientButton
-                label={editingItem ? 'Save Updated Secret' : 'Encrypt & Save'}
-                icon="shield-checkmark-outline"
-                loading={saving}
-                onPress={handleSubmit}
-                disabled={!title.trim()}
+            {/* 3. CARD (with 3-digit CVV) */}
+            {newType === 'CARD' && (
+              <>
+                <VaultTextField
+                  label="Card Number"
+                  icon="card-outline"
+                  placeholder="4532 •••• •••• ••••"
+                  value={secretValue}
+                  onChangeText={setSecretValue}
+                  keyboardType="number-pad"
+                />
+                <View style={styles.cardSplitRow}>
+                  <View style={{ flex: 1 }}>
+                    <VaultTextField
+                      label="Expiry (MM/YY)"
+                      icon="calendar-outline"
+                      placeholder="08/29"
+                      value={username}
+                      onChangeText={setUsername}
+                      maxLength={7}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <VaultTextField
+                      label="CVV"
+                      icon="shield-outline"
+                      placeholder="3-digit code"
+                      value={cvv}
+                      onChangeText={setCvv}
+                      keyboardType="number-pad"
+                      secureTextEntry
+                      maxLength={4}
+                    />
+                  </View>
+                </View>
+                <VaultTextField
+                  label="Card Name (Optional)"
+                  icon="bookmark-outline"
+                  placeholder="e.g. SBI Debit, HDFC Credit"
+                  value={title}
+                  onChangeText={setTitle}
+                  autoCapitalize="words"
+                />
+              </>
+            )}
+
+            {/* 4. WALLET */}
+            {newType === 'WALLET' && (
+              <>
+                <VaultTextField
+                  label="Seed Phrase / Private Key"
+                  icon="wallet-outline"
+                  placeholder="12 or 24 recovery words"
+                  value={secretValue}
+                  onChangeText={setSecretValue}
+                  multiline
+                />
+                <VaultTextField
+                  label="Wallet Name (Optional)"
+                  icon="bookmark-outline"
+                  placeholder="e.g. MetaMask, Trust Wallet"
+                  value={title}
+                  onChangeText={setTitle}
+                  autoCapitalize="words"
+                />
+              </>
+            )}
+
+            {/* 5. NOTE */}
+            {newType === 'NOTE' && (
+              <>
+                <VaultTextField
+                  label="Title (Optional)"
+                  icon="bookmark-outline"
+                  placeholder="e.g. Bank Recovery Codes"
+                  value={title}
+                  onChangeText={setTitle}
+                  autoCapitalize="words"
+                />
+                <VaultTextField
+                  label="Notes"
+                  icon="document-text-outline"
+                  placeholder="Write any private details or recovery codes..."
+                  value={extraNote}
+                  onChangeText={setExtraNote}
+                  multiline
+                  autoCapitalize="sentences"
+                />
+              </>
+            )}
+
+            {/* Collapsible More Options (Notes, Section, Label, Linked Fields) */}
+            <PressableScale
+              style={styles.moreToggle}
+              accessibilityLabel="Toggle more options"
+              onPress={() => {
+                triggerHaptic('selection');
+                setShowMoreOptions((m) => !m);
+              }}
+            >
+              <Ionicons
+                name={showMoreOptions ? 'chevron-up' : 'options-outline'}
+                size={16}
+                color={colors.primaryBright}
               />
-            </ScrollView>
-          </Animated.View>
-        </KeyboardAvoidingView>
-      </GestureHandlerRootView>
-    </Modal>
+              <Text style={styles.moreToggleText}>
+                {showMoreOptions
+                  ? 'Hide More Options'
+                  : newType === 'AUTHENTICATOR'
+                    ? 'More Options (Section)'
+                    : 'More Options (Notes, Section, Label, Linked Fields)'}
+              </Text>
+            </PressableScale>
+
+            {showMoreOptions && (
+              <Animated.View
+                entering={FadeInDown.duration(200).easing(EASE_OUT)}
+                style={styles.moreBox}
+              >
+                {newType !== 'NOTE' && newType !== 'AUTHENTICATOR' && (
+                  <VaultTextField
+                    label="Notes (Optional)"
+                    icon="document-text-outline"
+                    placeholder="Any extra details or reminders..."
+                    value={extraNote}
+                    onChangeText={setExtraNote}
+                    multiline
+                    autoCapitalize="sentences"
+                  />
+                )}
+
+                {sections.length > 0 && (
+                  <View style={{ gap: 6 }}>
+                    <Text style={styles.fieldLabel}>Section / Folder</Text>
+                    <PressableScale
+                      style={styles.sectionSelectBtn}
+                      onPress={() => {
+                        triggerHaptic('selection');
+                        setShowSectionPicker((s) => !s);
+                      }}
+                    >
+                      <Ionicons name="folder-open-outline" size={17} color="#38BDF8" />
+                      <Text style={styles.sectionSelectText} numberOfLines={1}>
+                        {currentSectionLabel}
+                      </Text>
+                      <Ionicons
+                        name={showSectionPicker ? 'chevron-up' : 'chevron-down'}
+                        size={16}
+                        color={colors.textDim}
+                      />
+                    </PressableScale>
+
+                    {showSectionPicker && (
+                      <View style={styles.sectionPickerBox}>
+                        <PressableScale
+                          style={[styles.sectionOption, !sectionId && styles.sectionOptionActive]}
+                          onPress={() => {
+                            triggerHaptic('selection');
+                            setSectionId(undefined);
+                            setShowSectionPicker(false);
+                          }}
+                        >
+                          <Text
+                            style={[
+                              styles.sectionOptionText,
+                              !sectionId && styles.sectionOptionTextActive,
+                            ]}
+                          >
+                            Root (No Section)
+                          </Text>
+                        </PressableScale>
+                        {sections.map((s) => {
+                          const pathLabel = getSectionPathLabel(s.id, sections) ?? s.name;
+                          const active = sectionId === s.id;
+                          return (
+                            <PressableScale
+                              key={s.id}
+                              style={[styles.sectionOption, active && styles.sectionOptionActive]}
+                              onPress={() => {
+                                triggerHaptic('selection');
+                                setSectionId(s.id);
+                                setShowSectionPicker(false);
+                              }}
+                            >
+                              <Text
+                                style={[
+                                  styles.sectionOptionText,
+                                  active && styles.sectionOptionTextActive,
+                                ]}
+                              >
+                                {pathLabel}
+                              </Text>
+                            </PressableScale>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                {newType !== 'AUTHENTICATOR' && (
+                  <VaultTextField
+                    label="Account Label (Optional)"
+                    icon="pricetag-outline"
+                    placeholder="e.g. Personal, Work, Savings"
+                    value={accountTag}
+                    onChangeText={setAccountTag}
+                    autoCapitalize="words"
+                  />
+                )}
+
+                {newType === 'WALLET' && (
+                  <VaultTextField
+                    label="Wallet Address (Optional)"
+                    icon="link-outline"
+                    placeholder="0x..."
+                    value={username}
+                    onChangeText={setUsername}
+                  />
+                )}
+
+                {newType === 'LOGIN' && (
+                  <VaultTextField
+                    label="Attach 2FA Key (Optional)"
+                    icon="timer-outline"
+                    placeholder="Base32 key or otpauth:// link"
+                    value={totpSecret}
+                    onChangeText={setTotpSecret}
+                  />
+                )}
+
+                {newType !== 'AUTHENTICATOR' && (
+                  <View style={styles.extraSection}>
+                    <Text style={styles.extraHeader}>EXTRA LINKED FIELDS (OPTIONAL)</Text>
+
+                    {customFields.map((field) => (
+                      <View key={field.id} style={styles.extraFieldCard}>
+                        <View style={styles.extraFieldTop}>
+                          <View style={{ flex: 1 }}>
+                            <VaultTextField
+                              placeholder="Field label (e.g. Account No., PIN)"
+                              value={field.label}
+                              onChangeText={(txt) => updateExtraField(field.id, { label: txt })}
+                              autoCapitalize="words"
+                            />
+                          </View>
+                          <IconButton
+                            icon="trash-outline"
+                            size={16}
+                            color={colors.danger}
+                            variant="elevated"
+                            accessibilityLabel={`Remove ${field.label}`}
+                            onPress={() => removeExtraField(field.id)}
+                          />
+                        </View>
+                        <VaultTextField
+                          placeholder={`Enter ${field.label || 'value'}`}
+                          value={field.value}
+                          onChangeText={(txt) => updateExtraField(field.id, { value: txt })}
+                          secureTextEntry={field.kind === 'SECRET' || field.kind === 'PIN'}
+                        />
+                      </View>
+                    ))}
+
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.templateRow}
+                    >
+                      {FIELD_TEMPLATES.map((tpl) => (
+                        <PressableScale
+                          key={tpl.label}
+                          style={styles.templateChip}
+                          onPress={() => addExtraField(tpl.label, tpl.kind)}
+                        >
+                          <Ionicons name={tpl.icon} size={14} color={colors.primaryBright} />
+                          <Text style={styles.templateChipText}>+ {tpl.label}</Text>
+                        </PressableScale>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+              </Animated.View>
+            )}
+
+            <PrimaryGradientButton
+              label={editingItem ? 'Save Changes' : 'Save Encrypted'}
+              loadingLabel="Encrypting..."
+              icon="shield-checkmark-outline"
+              loading={saving}
+              onPress={handleSubmit}
+              disabled={!canSave}
+            />
+          </ScrollView>
+        </Animated.View>
+      </KeyboardAvoidingView>
+
+      <QrScannerModal
+        visible={showQrScanner}
+        onClose={() => setShowQrScanner(false)}
+        onScanned={handleQrScanned}
+      />
+    </View>
   );
 }
 
 const createStyles = (c: WssColorPalette) => ({
+  overlayRoot: {
+    position: 'absolute' as const,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 130,
+  },
   modalBackdropWrap: {
     flex: 1,
     justifyContent: 'flex-end' as const,
@@ -371,15 +916,14 @@ const createStyles = (c: WssColorPalette) => ({
     backgroundColor: c.modalBackdrop,
   },
   sheet: {
+    maxHeight: '90%' as const,
     backgroundColor: c.bgElevated,
     borderTopLeftRadius: WSS_RADIUS.xl,
     borderTopRightRadius: WSS_RADIUS.xl,
     borderTopWidth: 1,
     borderColor: c.surfaceBorder,
     paddingHorizontal: 18,
-    paddingBottom: 28,
     gap: 12,
-    maxHeight: '90%' as const,
   },
   dragZone: {
     paddingTop: 12,
@@ -414,7 +958,7 @@ const createStyles = (c: WssColorPalette) => ({
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.pill,
     paddingHorizontal: 14,
-    paddingVertical: 7,
+    paddingVertical: 8,
   },
   filterPillActive: {
     backgroundColor: c.primary,
@@ -422,11 +966,133 @@ const createStyles = (c: WssColorPalette) => ({
   },
   filterText: {
     color: c.textMuted,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600' as const,
   },
   filterTextActive: {
     color: c.onPrimary,
+    fontWeight: '700' as const,
+  },
+  cardSplitRow: {
+    flexDirection: 'row' as const,
+    gap: 10,
+  },
+  qrBtn: {
+    borderColor: 'rgba(34, 211, 238, 0.45)',
+    backgroundColor: 'rgba(34, 211, 238, 0.10)',
+  },
+  moreToggle: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 7,
+    paddingVertical: 10,
+    borderRadius: WSS_RADIUS.md,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+  },
+  moreToggleText: {
+    color: c.primaryBright,
+    fontSize: 13,
+    fontWeight: '700' as const,
+  },
+  moreBox: {
+    gap: 12,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.lg,
+    padding: 12,
+  },
+  fieldLabel: {
+    color: c.textSoft,
+    fontSize: 12,
+    fontWeight: '600' as const,
+    letterSpacing: 0.3,
+    marginLeft: 2,
+  },
+  sectionSelectBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
+    backgroundColor: c.bgElevated,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.md,
+    paddingHorizontal: 14,
+    minHeight: 46,
+  },
+  sectionSelectText: {
+    flex: 1,
+    color: c.text,
+    fontSize: 14,
+    fontWeight: '600' as const,
+  },
+  sectionPickerBox: {
+    backgroundColor: c.bgElevated,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.md,
+    padding: 6,
+    gap: 4,
+  },
+  sectionOption: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: WSS_RADIUS.sm,
+  },
+  sectionOptionActive: {
+    backgroundColor: c.primaryMuted,
+  },
+  sectionOptionText: {
+    color: c.textSoft,
+    fontSize: 13,
+    fontWeight: '600' as const,
+  },
+  sectionOptionTextActive: {
+    color: c.primaryBright,
+    fontWeight: '700' as const,
+  },
+  extraSection: {
+    gap: 10,
+    paddingTop: 4,
+  },
+  extraHeader: {
+    color: c.textDim,
+    fontSize: 10.5,
+    fontWeight: '800' as const,
+    letterSpacing: 0.8,
+  },
+  extraFieldCard: {
+    gap: 8,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: c.surfaceBorder,
+  },
+  extraFieldTop: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+  },
+  templateRow: {
+    flexDirection: 'row' as const,
+    gap: 8,
+  },
+  templateChip: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 5,
+    backgroundColor: c.bgElevated,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  templateChipText: {
+    color: c.textSoft,
+    fontSize: 12,
     fontWeight: '700' as const,
   },
 });

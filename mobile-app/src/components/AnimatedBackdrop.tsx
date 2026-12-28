@@ -224,8 +224,8 @@ export function AnimatedBackdrop({
       <LinearGradient
         colors={
           isDark
-            ? ['#090612', '#120A24', '#08060E']
-            : ['#F5F0FF', '#EBE4FC', '#F8F6FE']
+            ? ['#07060D', '#0E0A1D', '#07060D']
+            : ['#F6F3FE', '#EDE7FC', '#F8F6FE']
         }
         style={StyleSheet.absoluteFill}
       />
@@ -236,8 +236,8 @@ export function AnimatedBackdrop({
             <LinearGradient
               colors={
                 isDark
-                  ? ['rgba(147, 51, 234, 0.85)', 'rgba(236, 72, 153, 0.62)', 'transparent']
-                  : ['rgba(167, 139, 250, 0.72)', 'rgba(244, 114, 182, 0.45)', 'transparent']
+                  ? ['rgba(124, 58, 237, 0.56)', 'rgba(79, 70, 229, 0.34)', 'transparent']
+                  : ['rgba(139, 92, 246, 0.42)', 'rgba(99, 102, 241, 0.24)', 'transparent']
               }
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 1 }}
@@ -248,8 +248,8 @@ export function AnimatedBackdrop({
             <LinearGradient
               colors={
                 isDark
-                  ? ['transparent', 'rgba(16, 185, 129, 0.50)', 'rgba(99, 102, 241, 0.78)']
-                  : ['transparent', 'rgba(52, 211, 153, 0.42)', 'rgba(129, 140, 248, 0.58)']
+                  ? ['transparent', 'rgba(34, 211, 238, 0.22)', 'rgba(109, 40, 217, 0.48)']
+                  : ['transparent', 'rgba(56, 189, 248, 0.22)', 'rgba(124, 58, 237, 0.34)']
               }
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 1 }}

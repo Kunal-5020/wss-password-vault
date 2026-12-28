@@ -6,8 +6,10 @@ import {
   fromBase64,
   getSecureRandomBytes,
   toBase64,
+  yieldToUi,
   type MobileEncryptionKey,
   type MobileVaultItem,
+  type VaultSection,
 } from './mobile-vault-crypto';
 import { getPrimarySecret } from '../components/SecretCard';
 
@@ -46,32 +48,55 @@ interface LockCanaryRecord {
 const PROFILE_KEY = 'zerokeep_local_profile_v1';
 const MASTER_KEY = 'zerokeep_local_master_key_v1';
 const BLOBS_KEY = 'zerokeep_local_blobs_v1';
+const SECTIONS_KEY = 'zerokeep_local_sections_v1';
 const LOCK_CANARY_KEY = 'zerokeep_lock_canary_v1';
 const LOCK_ITERATIONS = 5_000;
 const LOCK_MAGIC = 'zerokeep-lock-ok';
 
+let cachedProfile: LocalVaultProfile | null = null;
+let cachedMasterKey: MobileEncryptionKey | null = null;
+let cachedBlobs: EncryptedBlob[] | null = null;
+let cachedSections: VaultSection[] | null = null;
+
+export function clearUnlockedMemoryCache(): void {
+  if (cachedMasterKey) {
+    cachedMasterKey.fill(0);
+    cachedMasterKey = null;
+  }
+  cachedBlobs = null;
+  cachedSections = null;
+}
+
 export async function loadLocalProfile(): Promise<LocalVaultProfile | null> {
+  if (cachedProfile) return cachedProfile;
   try {
     const raw = await SecureStore.getItemAsync(PROFILE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as LocalVaultProfile;
+    cachedProfile = JSON.parse(raw) as LocalVaultProfile;
+    return cachedProfile;
   } catch {
     return null;
   }
 }
 
 export async function saveLocalProfile(profile: LocalVaultProfile): Promise<void> {
+  cachedProfile = profile;
   await SecureStore.setItemAsync(PROFILE_KEY, JSON.stringify(profile));
 }
 
 async function getOrCreateDeviceMasterKey(): Promise<MobileEncryptionKey> {
+  if (cachedMasterKey) {
+    return new Uint8Array(cachedMasterKey);
+  }
   const existing = await SecureStore.getItemAsync(MASTER_KEY);
   if (existing) {
-    return fromBase64(existing);
+    cachedMasterKey = fromBase64(existing);
+    return new Uint8Array(cachedMasterKey);
   }
   const created = getSecureRandomBytes(32);
   await SecureStore.setItemAsync(MASTER_KEY, toBase64(created));
-  return created;
+  cachedMasterKey = created;
+  return new Uint8Array(created);
 }
 
 async function setLockPasswordVerifier(appPassword: string): Promise<void> {
@@ -118,15 +143,12 @@ async function verifyLockPassword(appPassword: string): Promise<boolean> {
 }
 
 export async function setupLocalVault(params: {
-  displayName: string;
+  displayName?: string;
   lockMode: AppLockMode;
   appPassword?: string;
   biometricsEnabled?: boolean;
 }): Promise<MobileVaultSession> {
-  const name = params.displayName.trim();
-  if (!name) {
-    throw new Error('Please enter your name to get started.');
-  }
+  const name = (params.displayName ?? '').trim() || 'My Vault';
 
   if (params.lockMode === 'PASSWORD') {
     await setLockPasswordVerifier(params.appPassword ?? '');
@@ -260,19 +282,29 @@ export async function updateLocalDisplayName(name: string): Promise<LocalVaultPr
 }
 
 async function readLocalBlobs(): Promise<EncryptedBlob[]> {
+  if (cachedBlobs) return cachedBlobs;
   const raw = await SecureStore.getItemAsync(BLOBS_KEY);
-  if (!raw) return [];
-  return JSON.parse(raw) as EncryptedBlob[];
+  if (!raw) {
+    cachedBlobs = [];
+    return cachedBlobs;
+  }
+  cachedBlobs = JSON.parse(raw) as EncryptedBlob[];
+  return cachedBlobs;
 }
 
 async function writeLocalBlobs(blobs: EncryptedBlob[]): Promise<void> {
+  cachedBlobs = blobs;
   await SecureStore.setItemAsync(BLOBS_KEY, JSON.stringify(blobs));
 }
 
 export async function loadMobileItems(session: MobileVaultSession): Promise<MobileVaultItem[]> {
   const blobs = await readLocalBlobs();
   const items: MobileVaultItem[] = [];
-  for (const b of blobs) {
+  for (let i = 0; i < blobs.length; i++) {
+    if (i > 0 && i % 12 === 0) {
+      await yieldToUi(0);
+    }
+    const b = blobs[i]!;
     try {
       const payload = await decryptMobilePayload(
         session.encryptionKey,
@@ -342,13 +374,18 @@ export async function importMobileItems(
   const existingBlobs = await readLocalBlobs();
   const seen = new Set(
     existingItems.map(
-      (it) => `${it.type}|${it.title.toLowerCase()}|${getPrimarySecret(it) ?? ''}`,
+      (it) =>
+        `${it.type}|${it.title.toLowerCase()}|${it.accountTag ?? ''}|${it.username ?? ''}|${getPrimarySecret(it) ?? ''}`,
     ),
   );
 
   const newBlobs: EncryptedBlob[] = [];
-  for (const item of incoming) {
-    const fingerprint = `${item.type}|${item.title.toLowerCase()}|${getPrimarySecret(item) ?? ''}`;
+  for (let i = 0; i < incoming.length; i++) {
+    if (i > 0 && i % 10 === 0) {
+      await yieldToUi(0);
+    }
+    const item = incoming[i]!;
+    const fingerprint = `${item.type}|${item.title.toLowerCase()}|${item.accountTag ?? ''}|${item.username ?? ''}|${getPrimarySecret(item) ?? ''}`;
     if (seen.has(fingerprint)) continue;
     seen.add(fingerprint);
 
@@ -367,11 +404,157 @@ export async function importMobileItems(
   return { added: newBlobs.length, total: merged.length };
 }
 
+export async function moveItemsToSection(
+  session: MobileVaultSession,
+  itemIds: string[],
+  targetSectionId?: string,
+): Promise<void> {
+  if (itemIds.length === 0) return;
+  const idSet = new Set(itemIds);
+  const blobs = await readLocalBlobs();
+  const now = new Date().toISOString();
+
+  const updatedBlobs: EncryptedBlob[] = [];
+  for (let i = 0; i < blobs.length; i++) {
+    const b = blobs[i]!;
+    if (!idSet.has(b.id)) {
+      updatedBlobs.push(b);
+      continue;
+    }
+    try {
+      const payload = await decryptMobilePayload(
+        session.encryptionKey,
+        b.ciphertextB64,
+        b.ivB64,
+      );
+      const nextPayload = { ...payload, sectionId: targetSectionId };
+      const enc = await encryptMobilePayload(session.encryptionKey, nextPayload);
+      updatedBlobs.push({
+        ...b,
+        ...enc,
+        version: (b.version ?? 1) + 1,
+        updatedAt: now,
+      });
+    } catch {
+      updatedBlobs.push(b);
+    }
+  }
+  await writeLocalBlobs(updatedBlobs);
+}
+
 export async function clearAllVaultData(): Promise<void> {
+  clearUnlockedMemoryCache();
+  cachedProfile = null;
   await Promise.all([
     SecureStore.deleteItemAsync(PROFILE_KEY).catch(() => undefined),
     SecureStore.deleteItemAsync(MASTER_KEY).catch(() => undefined),
     SecureStore.deleteItemAsync(BLOBS_KEY).catch(() => undefined),
+    SecureStore.deleteItemAsync(SECTIONS_KEY).catch(() => undefined),
     SecureStore.deleteItemAsync(LOCK_CANARY_KEY).catch(() => undefined),
   ]);
+}
+
+export async function loadVaultSections(session: MobileVaultSession): Promise<VaultSection[]> {
+  if (cachedSections) return cachedSections;
+  try {
+    const raw = await SecureStore.getItemAsync(SECTIONS_KEY);
+    if (!raw) {
+      cachedSections = [];
+      return cachedSections;
+    }
+    const parsed = JSON.parse(raw) as { ciphertextB64: string; ivB64: string };
+    const dec = await decryptMobilePayload<{ sections?: VaultSection[] }>(
+      session.encryptionKey,
+      parsed.ciphertextB64,
+      parsed.ivB64,
+    );
+    cachedSections = Array.isArray(dec.sections) ? dec.sections : [];
+    return cachedSections;
+  } catch {
+    cachedSections = [];
+    return cachedSections;
+  }
+}
+
+async function persistVaultSections(
+  session: MobileVaultSession,
+  sections: VaultSection[],
+): Promise<VaultSection[]> {
+  cachedSections = sections;
+  const enc = await encryptMobilePayload(session.encryptionKey, { sections });
+  await SecureStore.setItemAsync(SECTIONS_KEY, JSON.stringify(enc));
+  return sections;
+}
+
+export async function saveVaultSection(
+  session: MobileVaultSession,
+  params: { name: string; parentId?: string },
+): Promise<VaultSection> {
+  const cleanName = params.name.trim();
+  if (!cleanName) {
+    throw new Error('Section name cannot be empty.');
+  }
+  const existing = await loadVaultSections(session);
+  const created: VaultSection = {
+    id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name: cleanName,
+    ...(params.parentId ? { parentId: params.parentId } : {}),
+    createdAt: new Date().toISOString(),
+  };
+  await persistVaultSections(session, [...existing, created]);
+  return created;
+}
+
+export async function renameVaultSection(
+  session: MobileVaultSession,
+  id: string,
+  name: string,
+): Promise<void> {
+  const clean = name.trim();
+  if (!clean) return;
+  const existing = await loadVaultSections(session);
+  await persistVaultSections(
+    session,
+    existing.map((s) => (s.id === id ? { ...s, name: clean } : s)),
+  );
+}
+
+export async function deleteVaultSection(
+  session: MobileVaultSession,
+  id: string,
+): Promise<void> {
+  const existing = await loadVaultSections(session);
+  const target = existing.find((s) => s.id === id);
+  const fallbackParentId = target?.parentId;
+
+  // Reparent child subsections to the deleted section's parent so nothing is orphaned
+  const nextSections = existing
+    .filter((s) => s.id !== id)
+    .map((s) => (s.parentId === id ? { ...s, parentId: fallbackParentId } : s));
+  await persistVaultSections(session, nextSections);
+
+  // Move any items inside the deleted section up to fallbackParentId (or root)
+  const items = await loadMobileItems(session);
+  for (const item of items) {
+    if (item.sectionId === id) {
+      const { id: itemId, updatedAt: _at, ...rest } = item;
+      await updateMobileItem(session, itemId, { ...rest, sectionId: fallbackParentId });
+    }
+  }
+}
+
+export async function importVaultSections(
+  session: MobileVaultSession,
+  incoming: VaultSection[],
+): Promise<void> {
+  if (!incoming.length) return;
+  const existing = await loadVaultSections(session);
+  const byId = new Set(existing.map((s) => s.id));
+  const merged = [...existing];
+  for (const s of incoming) {
+    if (!s?.id || !s?.name || byId.has(s.id)) continue;
+    byId.add(s.id);
+    merged.push(s);
+  }
+  await persistVaultSections(session, merged);
 }

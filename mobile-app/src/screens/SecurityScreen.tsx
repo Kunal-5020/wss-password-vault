@@ -1,9 +1,11 @@
 import React, { useMemo } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import type { MobileVaultItem } from '../lib/mobile-vault-crypto';
 import { analyzeVaultHealth } from '../lib/vault-health';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
+import { EASE_OUT, PressableScale } from '../components/Motion';
 import { triggerHaptic } from '../components/VaultUI';
 
 interface SecurityScreenProps {
@@ -30,7 +32,10 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
         100% offline strength, reuse, and common-password audit running locally on your device.
       </Text>
 
-      <View style={styles.scoreCard}>
+      <Animated.View
+        entering={FadeInDown.duration(240).easing(EASE_OUT)}
+        style={styles.scoreCard}
+      >
         <View style={[styles.scoreRing, { borderColor: scoreColor }]}>
           <Text style={[styles.scoreNumber, { color: scoreColor }]}>{report.score}</Text>
           <Text style={styles.scoreMax}>/ 100</Text>
@@ -53,7 +58,7 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
             <Text style={styles.statCount}>{report.reusedItems.length}</Text>
           </View>
         </View>
-      </View>
+      </Animated.View>
 
       <View style={styles.offlineBanner}>
         <Ionicons name="cloud-offline-outline" size={18} color={colors.successText} />
@@ -63,22 +68,28 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
       </View>
 
       {report.totalChecked === 0 && (
-        <View style={styles.cleanCard}>
+        <Animated.View
+          entering={FadeInDown.delay(60).duration(240).easing(EASE_OUT)}
+          style={styles.cleanCard}
+        >
           <Ionicons name="shield-checkmark" size={32} color={colors.primaryBright} />
           <Text style={styles.cleanTitle}>No Secrets Audited Yet</Text>
           <Text style={styles.cleanSub}>
             Add logins or wallets in the Vault tab to analyze password strength and reuse.
           </Text>
-        </View>
+        </Animated.View>
       )}
 
       {report.commonItems.length > 0 && (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>COMMON / COMPROMISED PASSWORDS ({report.commonItems.length})</Text>
+          <Text style={styles.sectionTitle}>
+            COMMON / COMPROMISED PASSWORDS ({report.commonItems.length})
+          </Text>
           {report.commonItems.map((item) => (
-            <Pressable
+            <PressableScale
               key={`common-${item.id}`}
               style={styles.issueRow}
+              accessibilityLabel={`Inspect ${item.title}`}
               onPress={() => {
                 triggerHaptic('light');
                 onInspectItem(item);
@@ -94,7 +105,7 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
-            </Pressable>
+            </PressableScale>
           ))}
         </View>
       )}
@@ -103,9 +114,10 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>WEAK PASSWORDS ({report.weakItems.length})</Text>
           {report.weakItems.map((item) => (
-            <Pressable
+            <PressableScale
               key={`weak-${item.id}`}
               style={styles.issueRow}
+              accessibilityLabel={`Inspect ${item.title}`}
               onPress={() => {
                 triggerHaptic('light');
                 onInspectItem(item);
@@ -119,7 +131,7 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
                 <Text style={styles.issueHint}>Short or low-character complexity</Text>
               </View>
               <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
-            </Pressable>
+            </PressableScale>
           ))}
         </View>
       )}
@@ -128,9 +140,10 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>REUSED PASSWORDS ({report.reusedItems.length})</Text>
           {report.reusedItems.map((item) => (
-            <Pressable
+            <PressableScale
               key={`reused-${item.id}`}
               style={styles.issueRow}
+              accessibilityLabel={`Inspect ${item.title}`}
               onPress={() => {
                 triggerHaptic('light');
                 onInspectItem(item);
@@ -144,7 +157,7 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
                 <Text style={styles.issueHint}>Shared across multiple accounts</Text>
               </View>
               <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
-            </Pressable>
+            </PressableScale>
           ))}
         </View>
       )}
@@ -152,13 +165,16 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
       {report.totalChecked > 0 &&
         report.weakItems.length === 0 &&
         report.reusedItems.length === 0 && (
-          <View style={styles.cleanCard}>
+          <Animated.View
+            entering={FadeInDown.delay(60).duration(240).easing(EASE_OUT)}
+            style={styles.cleanCard}
+          >
             <Ionicons name="checkmark-circle" size={34} color={colors.success} />
             <Text style={styles.cleanTitle}>All Secrets Look Strong!</Text>
             <Text style={styles.cleanSub}>
               No weak, common, or reused passwords detected across your offline vault.
             </Text>
-          </View>
+          </Animated.View>
         )}
     </ScrollView>
   );

@@ -16,6 +16,7 @@
       "bundleIdentifier": "com.websocialstudio.vault",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Use Face ID to unlock your encrypted ZeroKeep vault.",
+        "NSCameraUsageDescription": "Use camera only to scan 2FA Authenticator QR codes locally on your device.",
         "ITSAppUsesNonExemptEncryption": false,
         "CADisableMinimumFrameDurationOnPhone": true
       }
@@ -23,6 +24,7 @@
     "android": {
       "package": "com.websocialstudio.vault",
       "allowBackup": false,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0A111E"

@@ -5,6 +5,7 @@ import {
   getSecureRandomBytes,
   toBase64,
   type MobileVaultItem,
+  type VaultSection,
 } from './mobile-vault-crypto';
 
 export interface ZeroKeepBackupEnvelope {
@@ -20,12 +21,13 @@ export interface ZeroKeepBackupEnvelope {
 const BACKUP_ITERATIONS = 10_000;
 
 /**
- * Encrypts vault items with a user-chosen transfer passphrase so they can be
- * moved safely across phones via Share, Files, or Clipboard without any server.
+ * Encrypts vault items (and optional branching sections) with a user-chosen transfer passphrase
+ * so they can be moved safely across phones via Share, Files, or Clipboard without any server.
  */
 export async function exportTransferBackup(
   items: MobileVaultItem[],
   passphrase: string,
+  sections: VaultSection[] = [],
 ): Promise<string> {
   const cleanPass = passphrase.trim();
   if (cleanPass.length < 4) {
@@ -40,7 +42,10 @@ export async function exportTransferBackup(
     true,
   );
 
-  const encrypted = await encryptMobilePayload(encryptionKey, { items });
+  const encrypted = await encryptMobilePayload(encryptionKey, {
+    items,
+    ...(sections.length > 0 ? { sections } : {}),
+  });
   const envelope: ZeroKeepBackupEnvelope = {
     app: 'ZeroKeep',
     format: 'zerokeep-backup-v1',
@@ -54,13 +59,12 @@ export async function exportTransferBackup(
 }
 
 /**
- * Decrypts and validates a ZeroKeep transfer backup JSON string using the
- * transfer passphrase provided on the source device.
+ * Decrypts and validates a ZeroKeep transfer backup JSON string, returning both items and sections.
  */
-export async function importTransferBackup(
+export async function importTransferBackupBundle(
   rawJson: string,
   passphrase: string,
-): Promise<MobileVaultItem[]> {
+): Promise<{ items: MobileVaultItem[]; sections: VaultSection[] }> {
   let parsed: Partial<ZeroKeepBackupEnvelope>;
   try {
     parsed = JSON.parse(rawJson.trim()) as Partial<ZeroKeepBackupEnvelope>;
@@ -90,18 +94,33 @@ export async function importTransferBackup(
   );
 
   try {
-    const decrypted = await decryptMobilePayload<{ items?: MobileVaultItem[] }>(
-      encryptionKey,
-      parsed.ciphertextB64,
-      parsed.ivB64,
-    );
+    const decrypted = await decryptMobilePayload<{
+      items?: MobileVaultItem[];
+      sections?: VaultSection[];
+    }>(encryptionKey, parsed.ciphertextB64, parsed.ivB64);
     if (!Array.isArray(decrypted.items)) {
       throw new Error('Backup contains no valid items list.');
     }
-    return decrypted.items.filter(
-      (it) => Boolean(it && typeof it.title === 'string' && typeof it.type === 'string'),
-    );
+    return {
+      items: decrypted.items.filter(
+        (it) => Boolean(it && typeof it.title === 'string' && typeof it.type === 'string'),
+      ),
+      sections: Array.isArray(decrypted.sections)
+        ? decrypted.sections.filter((s) => Boolean(s && typeof s.id === 'string' && typeof s.name === 'string'))
+        : [],
+    };
   } catch {
     throw new Error('Wrong transfer passphrase or corrupted backup data.');
   }
+}
+
+/**
+ * Backwards-compatible wrapper returning only the decrypted items array.
+ */
+export async function importTransferBackup(
+  rawJson: string,
+  passphrase: string,
+): Promise<MobileVaultItem[]> {
+  const { items } = await importTransferBackupBundle(rawJson, passphrase);
+  return items;
 }

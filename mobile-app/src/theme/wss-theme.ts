@@ -47,33 +47,33 @@ export interface WssColorPalette {
  * paired with Dark Obsidian and Crisp Light Porcelain palettes.
  */
 export const WSS_DARK_COLORS: WssColorPalette = {
-  bg: '#08060E',
-  bgElevated: 'rgba(17, 14, 28, 0.86)',
-  surface: 'rgba(24, 19, 42, 0.78)',
-  surfaceHover: 'rgba(36, 28, 60, 0.92)',
-  surfaceBorder: 'rgba(182, 103, 255, 0.22)',
-  surfaceBorderActive: '#B667FF',
+  bg: '#07060D',
+  bgElevated: 'rgba(15, 12, 26, 0.90)',
+  surface: 'rgba(22, 18, 38, 0.80)',
+  surfaceHover: 'rgba(34, 27, 58, 0.94)',
+  surfaceBorder: 'rgba(167, 139, 250, 0.20)',
+  surfaceBorderActive: '#A78BFA',
 
-  primary: '#8A2BE2',
-  primaryBright: '#B667FF',
-  primaryDeep: '#5818AD',
-  primaryDark: 'rgba(45, 12, 94, 0.92)',
-  primaryMuted: 'rgba(138, 43, 226, 0.18)',
+  primary: '#7C3AED',
+  primaryBright: '#A78BFA',
+  primaryDeep: '#4C1D95',
+  primaryDark: 'rgba(36, 18, 72, 0.94)',
+  primaryMuted: 'rgba(124, 58, 237, 0.16)',
 
-  text: '#FFFFFF',
+  text: '#F9FAFB',
   onPrimary: '#FFFFFF',
-  textSoft: '#F4ECFF',
-  textMuted: '#B8AED4',
-  textDim: '#8A80AA',
+  textSoft: '#EDE9FE',
+  textMuted: '#B2A8CE',
+  textDim: '#7F759E',
 
   success: '#22C55E',
   successText: '#86EFAC',
-  successMuted: 'rgba(34, 197, 94, 0.16)',
+  successMuted: 'rgba(34, 197, 94, 0.14)',
   warning: '#F59E0B',
   danger: '#EF4444',
   dangerText: '#FCA5A5',
-  dangerMuted: 'rgba(239, 68, 68, 0.16)',
-  modalBackdrop: 'rgba(5, 3, 10, 0.86)',
+  dangerMuted: 'rgba(239, 68, 68, 0.14)',
+  modalBackdrop: 'rgba(4, 3, 9, 0.88)',
 };
 
 export const WSS_LIGHT_COLORS: WssColorPalette = {

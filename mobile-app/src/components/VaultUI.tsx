@@ -2,12 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
-  StyleSheet,
   Switch,
   Text,
   TextInput,
   View,
   type KeyboardTypeOptions,
+  type StyleProp,
   type ViewStyle,
 } from 'react-native';
 import Animated, {
@@ -34,36 +34,45 @@ export function triggerHaptic(type: 'light' | 'selection' | 'success' = 'light')
 
 interface GradientButtonProps {
   label: string;
+  loadingLabel?: string;
   onPress: () => void;
   icon?: keyof typeof Ionicons.glyphMap;
   loading?: boolean;
   disabled?: boolean;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
+  containerStyle?: StyleProp<ViewStyle>;
 }
 
 export function PrimaryGradientButton({
   label,
+  loadingLabel,
   onPress,
   icon,
   loading = false,
   disabled = false,
   style,
+  containerStyle,
 }: GradientButtonProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
+  const isBlocked = disabled || loading;
+
   return (
     <PressableScale
-      disabled={disabled || loading}
+      disabled={isBlocked}
+      hitSlop={6}
+      accessibilityLabel={label}
       onPress={() => {
-        if (disabled || loading) return;
+        if (isBlocked) return;
         triggerHaptic('light');
         onPress();
       }}
+      containerStyle={containerStyle}
       style={[
         styles.gradientBtnOuter,
-        disabled ? { opacity: 0.55 } : undefined,
+        isBlocked && !loading ? { opacity: 0.55 } : undefined,
         style,
-      ].filter(Boolean) as ViewStyle[]}
+      ]}
     >
       <LinearGradient
         colors={[colors.primaryBright, colors.primary, colors.primaryDeep]}
@@ -72,7 +81,10 @@ export function PrimaryGradientButton({
         style={styles.gradientBtnInner}
       >
         {loading ? (
-          <ActivityIndicator color={colors.onPrimary} size="small" />
+          <>
+            <ActivityIndicator color={colors.onPrimary} size="small" />
+            {loadingLabel ? <Text style={styles.gradientBtnText}>{loadingLabel}</Text> : null}
+          </>
         ) : (
           <>
             {icon && <Ionicons name={icon} size={18} color={colors.onPrimary} />}
@@ -80,6 +92,128 @@ export function PrimaryGradientButton({
           </>
         )}
       </LinearGradient>
+    </PressableScale>
+  );
+}
+
+interface SecondaryButtonProps {
+  label: string;
+  onPress: () => void;
+  icon?: keyof typeof Ionicons.glyphMap;
+  variant?: 'default' | 'danger' | 'ghost';
+  loading?: boolean;
+  disabled?: boolean;
+  compact?: boolean;
+  style?: StyleProp<ViewStyle>;
+  containerStyle?: StyleProp<ViewStyle>;
+}
+
+export function SecondaryButton({
+  label,
+  onPress,
+  icon,
+  variant = 'default',
+  loading = false,
+  disabled = false,
+  compact = false,
+  style,
+  containerStyle,
+}: SecondaryButtonProps) {
+  const { colors } = useWssTheme();
+  const styles = useThemedStyles(createStyles);
+  const isBlocked = disabled || loading;
+
+  const iconColor =
+    variant === 'danger'
+      ? colors.danger
+      : variant === 'ghost'
+        ? colors.textMuted
+        : colors.primaryBright;
+
+  return (
+    <PressableScale
+      disabled={isBlocked}
+      hitSlop={8}
+      accessibilityLabel={label}
+      onPress={() => {
+        if (isBlocked) return;
+        triggerHaptic('light');
+        onPress();
+      }}
+      containerStyle={containerStyle}
+      style={[
+        styles.secondaryBtnBase,
+        compact && styles.secondaryBtnCompact,
+        variant === 'danger' && styles.secondaryBtnDanger,
+        variant === 'ghost' && styles.secondaryBtnGhost,
+        isBlocked && !loading ? { opacity: 0.55 } : undefined,
+        style,
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator color={iconColor} size="small" />
+      ) : (
+        <>
+          {icon && <Ionicons name={icon} size={compact ? 15 : 17} color={iconColor} />}
+          <Text
+            style={[
+              styles.secondaryBtnText,
+              compact && { fontSize: 12.5 },
+              variant === 'danger' && { color: colors.danger },
+              variant === 'ghost' && { color: colors.textMuted, fontWeight: '600' },
+            ]}
+          >
+            {label}
+          </Text>
+        </>
+      )}
+    </PressableScale>
+  );
+}
+
+interface IconButtonProps {
+  icon: keyof typeof Ionicons.glyphMap;
+  onPress: () => void;
+  color?: string;
+  size?: number;
+  variant?: 'surface' | 'elevated' | 'primaryMuted';
+  disabled?: boolean;
+  accessibilityLabel: string;
+  style?: StyleProp<ViewStyle>;
+}
+
+export function IconButton({
+  icon,
+  onPress,
+  color,
+  size = 18,
+  variant = 'surface',
+  disabled = false,
+  accessibilityLabel,
+  style,
+}: IconButtonProps) {
+  const { colors } = useWssTheme();
+  const styles = useThemedStyles(createStyles);
+
+  return (
+    <PressableScale
+      disabled={disabled}
+      hitSlop={10}
+      accessibilityLabel={accessibilityLabel}
+      onPress={() => {
+        if (disabled) return;
+        triggerHaptic('light');
+        onPress();
+      }}
+      style={[
+        styles.iconBtnBase,
+        variant === 'elevated' && styles.iconBtnElevated,
+        variant === 'primaryMuted' && styles.iconBtnPrimaryMuted,
+        disabled ? { opacity: 0.5 } : undefined,
+        style,
+      ]}
+    >
+      <Ionicons name={icon} size={size} color={color ?? colors.textSoft} />
     </PressableScale>
   );
 }
@@ -119,8 +253,8 @@ export function SegmentedControl<T extends string>({
       indicatorW.set(activeLayout.width);
       return;
     }
-    indicatorX.set(withTiming(activeLayout.x, { duration: 240, easing: EASE_IN_OUT }));
-    indicatorW.set(withTiming(activeLayout.width, { duration: 240, easing: EASE_IN_OUT }));
+    indicatorX.set(withTiming(activeLayout.x, { duration: 220, easing: EASE_IN_OUT }));
+    indicatorW.set(withTiming(activeLayout.width, { duration: 220, easing: EASE_IN_OUT }));
   }, [indicatorW, indicatorX, layouts, reduced, value]);
 
   const indicatorStyle = useAnimatedStyle(() => ({
@@ -137,6 +271,9 @@ export function SegmentedControl<T extends string>({
         return (
           <Pressable
             key={opt.value}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            hitSlop={4}
             onLayout={(e) => {
               const { x, width } = e.nativeEvent.layout;
               setLayouts((prev) => {
@@ -159,7 +296,7 @@ export function SegmentedControl<T extends string>({
                 color={active ? colors.onPrimary : colors.textMuted}
               />
             )}
-            <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+            <Text style={[styles.segmentText, active && styles.segmentTextActive]} numberOfLines={1}>
               {opt.label}
             </Text>
           </Pressable>
@@ -179,6 +316,9 @@ interface VaultTextFieldProps {
   keyboardType?: KeyboardTypeOptions;
   autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
   multiline?: boolean;
+  maxLength?: number;
+  returnKeyType?: 'done' | 'next' | 'go' | 'search';
+  onSubmitEditing?: () => void;
   trailingAction?: {
     label: string;
     icon?: keyof typeof Ionicons.glyphMap;
@@ -196,6 +336,9 @@ export function VaultTextField({
   keyboardType,
   autoCapitalize = 'none',
   multiline = false,
+  maxLength,
+  returnKeyType,
+  onSubmitEditing,
   trailingAction,
 }: VaultTextFieldProps) {
   const { colors } = useWssTheme();
@@ -232,11 +375,23 @@ export function VaultTextField({
           autoCapitalize={autoCapitalize}
           autoCorrect={false}
           multiline={multiline}
+          maxLength={maxLength}
+          returnKeyType={returnKeyType}
+          onSubmitEditing={onSubmitEditing}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
         />
         {secureTextEntry && (
-          <Pressable onPress={() => setRevealed((r) => !r)} hitSlop={10}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={revealed ? 'Hide secret' : 'Show secret'}
+            onPress={() => {
+              triggerHaptic('selection');
+              setRevealed((r) => !r);
+            }}
+            hitSlop={12}
+            style={styles.fieldEyeBtn}
+          >
             <Ionicons
               name={revealed ? 'eye-off-outline' : 'eye-outline'}
               size={19}
@@ -245,19 +400,20 @@ export function VaultTextField({
           </Pressable>
         )}
         {trailingAction && (
-          <Pressable
+          <PressableScale
+            hitSlop={8}
+            accessibilityLabel={trailingAction.label}
             onPress={() => {
               triggerHaptic('light');
               trailingAction.onPress();
             }}
-            hitSlop={8}
             style={styles.trailingBtn}
           >
             {trailingAction.icon && (
               <Ionicons name={trailingAction.icon} size={14} color={colors.primaryBright} />
             )}
             <Text style={styles.trailingBtnText}>{trailingAction.label}</Text>
-          </Pressable>
+          </PressableScale>
         )}
       </View>
     </View>
@@ -312,7 +468,13 @@ export function VaultSwitchRow({
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
   return (
-    <View style={styles.switchRow}>
+    <Pressable
+      style={styles.switchRow}
+      onPress={() => {
+        triggerHaptic('selection');
+        onValueChange(!value);
+      }}
+    >
       <View style={styles.switchIcon}>
         <Ionicons name={icon} size={18} color={colors.primaryBright} />
       </View>
@@ -329,7 +491,7 @@ export function VaultSwitchRow({
         trackColor={{ false: colors.surfaceBorder, true: colors.primary }}
         thumbColor={colors.onPrimary}
       />
-    </View>
+    </Pressable>
   );
 }
 
@@ -348,7 +510,8 @@ const createStyles = (c: WssColorPalette) => ({
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     gap: 8,
-    paddingVertical: 15,
+    minHeight: 50,
+    paddingVertical: 14,
     paddingHorizontal: 18,
   },
   gradientBtnText: {
@@ -356,6 +519,56 @@ const createStyles = (c: WssColorPalette) => ({
     fontSize: 15,
     fontWeight: '700' as const,
     letterSpacing: 0.2,
+  },
+  secondaryBtnBase: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 8,
+    minHeight: 46,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: WSS_RADIUS.md,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+  },
+  secondaryBtnCompact: {
+    minHeight: 38,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: WSS_RADIUS.sm,
+  },
+  secondaryBtnDanger: {
+    backgroundColor: c.dangerMuted,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+  },
+  secondaryBtnGhost: {
+    backgroundColor: 'transparent',
+    borderColor: 'transparent',
+    minHeight: 40,
+  },
+  secondaryBtnText: {
+    color: c.textSoft,
+    fontSize: 14,
+    fontWeight: '700' as const,
+  },
+  iconBtnBase: {
+    width: 38,
+    height: 38,
+    borderRadius: WSS_RADIUS.sm,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  iconBtnElevated: {
+    backgroundColor: c.bgElevated,
+  },
+  iconBtnPrimaryMuted: {
+    backgroundColor: c.primaryMuted,
+    borderColor: 'transparent',
   },
   segmentTrack: {
     position: 'relative' as const,
@@ -382,13 +595,15 @@ const createStyles = (c: WssColorPalette) => ({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    gap: 6,
-    paddingVertical: 10,
+    gap: 5,
+    minHeight: 40,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
     borderRadius: WSS_RADIUS.sm,
   },
   segmentText: {
     color: c.textMuted,
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600' as const,
   },
   segmentTextActive: {
@@ -426,6 +641,12 @@ const createStyles = (c: WssColorPalette) => ({
     fontSize: 16,
     paddingVertical: 12,
   },
+  fieldEyeBtn: {
+    minWidth: 32,
+    minHeight: 32,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
   trailingBtn: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
@@ -435,7 +656,7 @@ const createStyles = (c: WssColorPalette) => ({
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.sm,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 7,
   },
   trailingBtnText: {
     color: c.primaryBright,

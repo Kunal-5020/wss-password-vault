@@ -1,17 +1,16 @@
 # Security Policy — ZeroKeep
 
-## Cryptographic Guarantees
+## Cryptographic & Offline Guarantees
 
-- **Zero Server Knowledge:** The API server (`server/`) never receives your Master Password or Encryption Key. Vault payloads stored in `ZkVaultBlob` contain only Base64 AES-256-GCM ciphertext (`ciphertextB64`) and random 12-byte IV (`ivB64`).
-- **Domain-Separated Auth:** Cloud accounts authenticate with a separate `authHash` verifier hashed server-side using `scryptSync` + 16-byte random salt and verified with `timingSafeEqual`.
-- **Rate Limiting & Anti-IDOR:** Auth routes rate-limit repeated failures per IP + email (`429 Too Many Requests`), and every blob query/mutation enforces `accountId` ownership (`404` on cross-account access).
-- **Optimistic Version Locking:** Offline edits carry `clientVersion`; stale writes return `409 Conflict` to prevent silent overwrites across devices.
-- **Breach Privacy (*k*-Anonymity):** Password leak checks transmit only the 5-hex-character SHA-1 prefix with `Add-Padding: true`; suffix matching runs locally on-device.
-- **Ephemeral Image Scanning:** Credential OCR buffers are processed in memory and discarded immediately after response with zero persistence or payload logging.
+- **100% Offline Mobile App:** ZeroKeep has no backend server, no user accounts, no analytics, and makes zero background network requests.
+- **On-Device Encryption:** All vault entries are encrypted locally using AES-256-GCM (`@noble/ciphers`) with a fresh 12-byte random IV per item and stored inside iOS Keychain / Android Keystore (`expo-secure-store`, `android.allowBackup: false`).
+- **App Lock Verification:** Optional app lock passwords are verified locally using PBKDF2-SHA256 against an encrypted canary record.
+- **Encrypted Transfer Backups:** Exported backups (`zerokeep-backup-v1`) use a random 16-byte salt, PBKDF2-SHA256 key derivation, and AES-256-GCM authenticated encryption with a user-supplied passphrase.
+- **Clipboard Hygiene:** Copied secrets can auto-clear after 30 seconds when enabled in Settings.
 
-## Environment Secret Hygiene
+## Secret & Signing Hygiene
 
-Never commit `.env`, `.env.local`, `mobile-app/.env`, `server/.env`, `.secrets/`, or mobile signing keystores. All secret patterns are blocked in `.gitignore`.
+Never commit `.env`, `.env.*`, `.secrets/`, `google-services.json`, `GoogleService-Info.plist`, or mobile release signing keystores. Secret patterns are excluded in `.gitignore`.
 
 ## Reporting a Vulnerability
 

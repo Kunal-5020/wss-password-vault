@@ -3,8 +3,23 @@ import { sha1 } from '@noble/hashes/legacy.js';
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
-export type MobileVaultItemType = 'LOGIN' | 'CARD' | 'WALLET' | 'NOTE';
+export type MobileVaultItemType = 'LOGIN' | 'AUTHENTICATOR' | 'CARD' | 'WALLET' | 'NOTE';
 export type MobileEncryptionKey = Uint8Array;
+export type CustomFieldKind = 'TEXT' | 'SECRET' | 'ACCOUNT' | 'PIN' | 'CARD' | 'TOTP' | 'URL';
+
+export interface CustomVaultField {
+  id: string;
+  label: string;
+  value: string;
+  kind: CustomFieldKind;
+}
+
+export interface VaultSection {
+  id: string;
+  name: string;
+  parentId?: string;
+  createdAt: string;
+}
 
 export interface MobileVaultItem {
   id: string;
@@ -13,6 +28,9 @@ export interface MobileVaultItem {
   title: string;
   category: string;
   updatedAt: string;
+  accountTag?: string;
+  sectionId?: string;
+  issuer?: string;
   websiteUrl?: string;
   username?: string;
   password?: string;
@@ -28,6 +46,7 @@ export interface MobileVaultItem {
   privateKey?: string;
   passphrase?: string;
   notes?: string;
+  customFields?: CustomVaultField[];
   history?: Array<{ version: number; updatedAt: string; secret: string }>;
 }
 
@@ -84,12 +103,19 @@ export function generateMobileStrongPassword(length = 20): string {
   return out.join('');
 }
 
+export function yieldToUi(ms = 8): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function deriveMobileMasterKeys(
   email: string,
   masterPassword: string,
   iterations = 10_000,
   skipAuthHash = false,
 ): Promise<{ encryptionKey: MobileEncryptionKey; authHash: string }> {
+  // Yield a frame so React paints loading UI before PBKDF2 starts on Hermes.
+  await yieldToUi();
+
   const enc = new TextEncoder();
   const norm = email.trim().toLowerCase();
   const passBytes = enc.encode(masterPassword);
@@ -98,6 +124,7 @@ export async function deriveMobileMasterKeys(
   const encryptionKey = await pbkdf2Async(sha256, passBytes, saltEnc, {
     c: iterations,
     dkLen: 32,
+    asyncTick: 4,
   });
 
   if (skipAuthHash) {
@@ -108,6 +135,7 @@ export async function deriveMobileMasterKeys(
   const authBits = await pbkdf2Async(sha256, passBytes, saltAuth, {
     c: iterations,
     dkLen: 32,
+    asyncTick: 4,
   });
 
   return { encryptionKey, authHash: toHex(authBits) };

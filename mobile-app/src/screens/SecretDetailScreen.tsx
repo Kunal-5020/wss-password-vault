@@ -1,13 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Dimensions,
-  Modal,
+  BackHandler,
   Platform,
-  Pressable,
   ScrollView,
-  StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, {
@@ -19,23 +17,29 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withSpring,
+  withTiming,
 } from 'react-native-reanimated';
-import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import type { MobileVaultItem } from '../lib/mobile-vault-crypto';
+import type { MobileVaultItem, VaultSection } from '../lib/mobile-vault-crypto';
 import { generateTotpCode } from '../lib/totp';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
-import { PressableScale, projectVelocity, rubberbandClamp } from '../components/Motion';
+import { EASE_OUT, projectVelocity, rubberbandClamp } from '../components/Motion';
 import { getPrimarySecret, ITEM_META } from '../components/SecretCard';
-import { triggerHaptic } from '../components/VaultUI';
-
-const SCREEN_WIDTH = Dimensions.get('window').width;
+import {
+  IconButton,
+  PrimaryGradientButton,
+  SecondaryButton,
+  triggerHaptic,
+} from '../components/VaultUI';
+import { getSectionPathLabel } from './VaultHomeScreen';
 
 interface SecretDetailScreenProps {
   item: MobileVaultItem | null;
+  sections?: VaultSection[];
   onClose: () => void;
   onCopy: (label: string, val?: string) => void;
   onPin: (item: MobileVaultItem) => void;
@@ -44,10 +48,11 @@ interface SecretDetailScreenProps {
 }
 
 /**
- * Silky Apple-style horizontal push/swipe-back detail screen (~500ms spring).
+ * Root-overlay Apple-style horizontal push/swipe-back detail screen.
  */
 export function SecretDetailScreen({
   item,
+  sections = [],
   onClose,
   onCopy,
   onPin,
@@ -57,30 +62,44 @@ export function SecretDetailScreen({
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
   const reduced = useReducedMotion();
+  const { width: screenWidth } = useWindowDimensions();
+
   const [revealed, setRevealed] = useState(false);
+  const [cvvRevealed, setCvvRevealed] = useState(false);
+  const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
+  const [deleting, setDeleting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const translateX = useSharedValue(SCREEN_WIDTH);
+  const translateX = useSharedValue(screenWidth);
   const contextX = useSharedValue(0);
+
+  const rawTotpSecret =
+    item?.totpSecret?.trim() ||
+    item?.customFields?.find((f) => f.kind === 'TOTP' && f.value.trim())?.value ||
+    '';
 
   useEffect(() => {
     setRevealed(false);
+    setCvvRevealed(false);
+    setRevealedFields({});
+    setDeleting(false);
     if (!item) return;
 
+    cancelAnimation(translateX);
     if (reduced) {
       translateX.set(0);
     } else {
-      translateX.set(SCREEN_WIDTH);
+      translateX.set(screenWidth);
       translateX.set(
-        withSpring(0, { duration: 500, dampingRatio: 1, reduceMotion: ReduceMotion.System }),
+        withSpring(0, { duration: 420, dampingRatio: 1, reduceMotion: ReduceMotion.System }),
       );
     }
 
-    if (!item.totpSecret) return;
+    if (!rawTotpSecret) return;
     setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [item, reduced, translateX]);
+  }, [item, rawTotpSecret, reduced, screenWidth, translateX]);
 
   function dismissSmooth() {
     if (reduced) {
@@ -88,36 +107,43 @@ export function SecretDetailScreen({
       return;
     }
     translateX.set(
-      withSpring(
-        SCREEN_WIDTH,
-        { duration: 420, dampingRatio: 1, overshootClamping: true },
-        (finished) => {
-          if (finished) scheduleOnRN(onClose);
-        },
-      ),
+      withTiming(screenWidth, { duration: 220, easing: EASE_OUT }, (finished) => {
+        if (finished) scheduleOnRN(onClose);
+      }),
     );
   }
+
+  useEffect(() => {
+    if (!item) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      dismissSmooth();
+      return true;
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item]);
 
   const swipeBackGesture = useMemo(
     () =>
       Gesture.Pan()
-        .activeOffsetX([14, 9999])
+        .activeOffsetX([24, 9999])
+        .failOffsetY([-12, 12])
         .onStart(() => {
           cancelAnimation(translateX);
           contextX.set(translateX.get());
         })
         .onUpdate((e) => {
           const next = contextX.get() + e.translationX;
-          translateX.set(next >= 0 ? next : rubberbandClamp(next, SCREEN_WIDTH) * 0.25);
+          translateX.set(next >= 0 ? next : rubberbandClamp(next, screenWidth) * 0.25);
         })
         .onEnd((e) => {
           const projected = translateX.get() + projectVelocity(e.velocityX);
-          if (projected > SCREEN_WIDTH * 0.35) {
+          if (projected > screenWidth * 0.34) {
             translateX.set(
               withSpring(
-                SCREEN_WIDTH,
+                screenWidth,
                 {
-                  duration: 380,
+                  duration: 340,
                   dampingRatio: 1,
                   velocity: e.velocityX,
                   overshootClamping: true,
@@ -129,12 +155,12 @@ export function SecretDetailScreen({
             );
           } else {
             translateX.set(
-              withSpring(0, { duration: 420, dampingRatio: 0.88, velocity: e.velocityX }),
+              withSpring(0, { duration: 380, dampingRatio: 0.88, velocity: e.velocityX }),
             );
             scheduleOnRN(Haptics.impactAsync, Haptics.ImpactFeedbackStyle.Light);
           }
         }),
-    [contextX, onClose, translateX],
+    [contextX, onClose, screenWidth, translateX],
   );
 
   const panelStyle = useAnimatedStyle(() => ({
@@ -142,7 +168,7 @@ export function SecretDetailScreen({
   }));
 
   const scrimStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(translateX.get(), [0, SCREEN_WIDTH], [0.75, 0], Extrapolation.CLAMP),
+    opacity: interpolate(translateX.get(), [0, screenWidth], [0.72, 0], Extrapolation.CLAMP),
   }));
 
   if (!item) return null;
@@ -154,216 +180,339 @@ export function SecretDetailScreen({
       : item.type === 'WALLET'
         ? item.walletAddress
         : item.username;
-  const totp = item.totpSecret ? generateTotpCode(item.totpSecret, nowMs) : null;
+  const totp = rawTotpSecret ? generateTotpCode(rawTotpSecret, nowMs) : null;
+  const sectionPath = getSectionPathLabel(item.sectionId, sections);
 
   function confirmDelete() {
-    if (!item) return;
+    if (!item || deleting) return;
     Alert.alert('Delete Secret', `Permanently delete "${item.title}"?`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          await onDelete(item.id);
-          dismissSmooth();
+          setDeleting(true);
+          try {
+            await onDelete(item.id);
+            dismissSmooth();
+          } finally {
+            setDeleting(false);
+          }
         },
       },
     ]);
   }
 
   return (
-    <Modal visible={Boolean(item)} animationType="none" transparent onRequestClose={dismissSmooth}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
-        <Animated.View style={[styles.scrim, scrimStyle]} />
-        <GestureDetector gesture={swipeBackGesture}>
-          <Animated.View style={[styles.panel, panelStyle]}>
-            <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-              <View style={styles.topBar}>
-                <PressableScale style={styles.navIconBtn} onPress={dismissSmooth}>
-                  <Ionicons name="chevron-back" size={20} color={colors.textSoft} />
-                </PressableScale>
-                <Text style={styles.topTitle}>Secret Details</Text>
-                <PressableScale
-                  style={styles.navIconBtn}
-                  onPress={() => {
-                    triggerHaptic('light');
-                    onEdit(item);
-                  }}
-                >
-                  <Ionicons name="create-outline" size={20} color={colors.primaryBright} />
-                </PressableScale>
-              </View>
+    <View style={styles.overlayRoot}>
+      <Animated.View style={[styles.scrim, scrimStyle]} pointerEvents="none" />
+      <GestureDetector gesture={swipeBackGesture}>
+        <Animated.View style={[styles.panel, panelStyle]}>
+          <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+            <View style={styles.topBar}>
+              <IconButton
+                icon="chevron-back"
+                size={20}
+                color={colors.textSoft}
+                accessibilityLabel="Back to vault"
+                onPress={dismissSmooth}
+              />
+              <Text style={styles.topTitle}>Entry Details</Text>
+              <IconButton
+                icon="create-outline"
+                size={20}
+                color={colors.primaryBright}
+                accessibilityLabel="Edit secret"
+                onPress={() => onEdit(item)}
+              />
+            </View>
 
-              <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-                <View style={styles.heroBox}>
-                  <View style={[styles.heroIcon, { borderColor: `${meta.tint}55` }]}>
-                    <Ionicons name={meta.icon} size={30} color={meta.tint} />
-                  </View>
-                  <Text style={styles.heroTitle}>{item.title}</Text>
+            <ScrollView
+              contentContainerStyle={styles.scroll}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={styles.heroBox}>
+                <View style={[styles.heroIcon, { borderColor: `${meta.tint}55` }]}>
+                  <Ionicons name={meta.icon} size={30} color={meta.tint} />
+                </View>
+                <Text style={styles.heroTitle}>{item.title}</Text>
+                <View style={styles.badgesRow}>
                   <View style={styles.typePill}>
                     <Text style={[styles.typePillText, { color: meta.tint }]}>
                       {meta.label.toUpperCase()} • v{item.version}
                     </Text>
                   </View>
+                  {item.accountTag ? (
+                    <View style={styles.tagPill}>
+                      <Text style={styles.tagPillText}>{item.accountTag}</Text>
+                    </View>
+                  ) : null}
                 </View>
+                {sectionPath ? (
+                  <Text style={styles.sectionPath}>{sectionPath}</Text>
+                ) : null}
+              </View>
 
-                {identityValue && (
-                  <View style={styles.fieldCard}>
-                    <Text style={styles.fieldLabel}>
-                      {item.type === 'CARD'
-                        ? 'EXPIRY'
-                        : item.type === 'WALLET'
-                          ? 'WALLET ADDRESS'
-                          : 'USERNAME / EMAIL'}
+              {identityValue && (
+                <View style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>
+                    {item.type === 'CARD'
+                      ? 'EXPIRY'
+                      : item.type === 'WALLET'
+                        ? 'WALLET ADDRESS'
+                        : 'USERNAME / EMAIL / ID'}
+                  </Text>
+                  <View style={styles.fieldRow}>
+                    <Text style={styles.fieldVal} selectable>
+                      {identityValue}
                     </Text>
-                    <View style={styles.fieldRow}>
-                      <Text style={styles.fieldVal} selectable>
-                        {identityValue}
-                      </Text>
-                      <Pressable
-                        style={styles.copyIconBtn}
-                        onPress={() => onCopy(meta.label, identityValue)}
-                      >
-                        <Ionicons name="copy-outline" size={16} color={colors.primaryBright} />
-                      </Pressable>
-                    </View>
+                    <IconButton
+                      icon="copy-outline"
+                      size={16}
+                      color={colors.primaryBright}
+                      variant="elevated"
+                      accessibilityLabel="Copy identity value"
+                      onPress={() => onCopy(meta.label, identityValue)}
+                      style={styles.smallIconBtn}
+                    />
                   </View>
-                )}
-
-                {primary && item.type !== 'NOTE' && (
-                  <View style={styles.fieldCard}>
-                    <Text style={styles.fieldLabel}>
-                      {item.type === 'CARD'
-                        ? 'CARD NUMBER'
-                        : item.type === 'WALLET'
-                          ? 'SEED PHRASE / KEY'
-                          : 'PASSWORD'}
-                    </Text>
-                    <View style={styles.fieldRow}>
-                      <Text style={[styles.fieldVal, styles.mono]} selectable={revealed}>
-                        {revealed ? primary : '••••••••••••••••••••'}
-                      </Text>
-                      <Pressable
-                        style={styles.copyIconBtn}
-                        onPress={() => {
-                          triggerHaptic('selection');
-                          setRevealed((r) => !r);
-                        }}
-                      >
-                        <Ionicons
-                          name={revealed ? 'eye-off-outline' : 'eye-outline'}
-                          size={16}
-                          color={colors.textSoft}
-                        />
-                      </Pressable>
-                      <Pressable
-                        style={styles.copyIconBtn}
-                        onPress={() => onCopy(item.title, primary)}
-                      >
-                        <Ionicons name="copy-outline" size={16} color={colors.primaryBright} />
-                      </Pressable>
-                    </View>
-                  </View>
-                )}
-
-                {totp && (
-                  <View style={styles.totpCard}>
-                    <View style={styles.totpHeader}>
-                      <Text style={styles.fieldLabel}>2FA AUTHENTICATOR CODE</Text>
-                      <Text style={styles.totpTimer}>{totp.secondsRemaining}s</Text>
-                    </View>
-                    <View style={styles.fieldRow}>
-                      <Text style={styles.totpCode}>
-                        {totp.code.slice(0, 3)} {totp.code.slice(3)}
-                      </Text>
-                      <Pressable
-                        style={styles.copyIconBtn}
-                        onPress={() => onCopy('2FA Code', totp.code)}
-                      >
-                        <Ionicons name="copy-outline" size={16} color={colors.primaryBright} />
-                      </Pressable>
-                    </View>
-                    <View style={styles.totpBarTrack}>
-                      <View
-                        style={[
-                          styles.totpBarFill,
-                          { width: `${Math.round((totp.secondsRemaining / totp.period) * 100)}%` },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                )}
-
-                <View style={styles.quickRow}>
-                  <PressableScale
-                    style={styles.primaryBtn}
-                    onPress={() => onCopy(item.title, primary)}
-                  >
-                    <Ionicons name="copy-outline" size={16} color={colors.onPrimary} />
-                    <Text style={styles.primaryBtnText}>1-Tap Copy</Text>
-                  </PressableScale>
-                  <PressableScale
-                    style={styles.secondaryBtn}
-                    onPress={() => {
-                      triggerHaptic('success');
-                      onPin(item);
-                      dismissSmooth();
-                    }}
-                  >
-                    <Ionicons name="pin-outline" size={16} color={colors.primaryBright} />
-                    <Text style={styles.secondaryBtnText}>Pin to Top</Text>
-                  </PressableScale>
                 </View>
+              )}
 
-                {item.notes && (
-                  <View style={styles.fieldCard}>
-                    <Text style={styles.fieldLabel}>ENCRYPTED NOTES</Text>
-                    <Text style={styles.noteText} selectable>
-                      {item.notes}
+              {primary && item.type !== 'NOTE' && item.type !== 'AUTHENTICATOR' && (
+                <View style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>
+                    {item.type === 'CARD'
+                      ? 'CARD NUMBER'
+                      : item.type === 'WALLET'
+                        ? 'SEED PHRASE / KEY'
+                        : 'PASSWORD'}
+                  </Text>
+                  <View style={styles.fieldRow}>
+                    <Text style={[styles.fieldVal, styles.mono]} selectable={revealed}>
+                      {revealed ? primary : '••••••••••••••••••••'}
                     </Text>
+                    <IconButton
+                      icon={revealed ? 'eye-off-outline' : 'eye-outline'}
+                      size={16}
+                      color={colors.textSoft}
+                      variant="elevated"
+                      accessibilityLabel={revealed ? 'Hide secret' : 'Reveal secret'}
+                      onPress={() => setRevealed((r) => !r)}
+                      style={styles.smallIconBtn}
+                    />
+                    <IconButton
+                      icon="copy-outline"
+                      size={16}
+                      color={colors.primaryBright}
+                      variant="elevated"
+                      accessibilityLabel="Copy secret"
+                      onPress={() => onCopy(item.title, primary)}
+                      style={styles.smallIconBtn}
+                    />
                   </View>
-                )}
+                </View>
+              )}
 
-                {item.history && item.history.length > 0 && (
-                  <View style={styles.fieldCard}>
-                    <Text style={styles.fieldLabel}>SECRET HISTORY TIMELINE</Text>
-                    {item.history
-                      .slice()
-                      .reverse()
-                      .map((entry, idx) => (
-                        <View key={`${entry.version}-${idx}`} style={styles.historyRow}>
-                          <View style={styles.historyDot} />
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.historyVersion}>Version {entry.version}</Text>
-                            <Text style={styles.historyDate}>
-                              {new Date(entry.updatedAt).toLocaleString()}
-                            </Text>
-                          </View>
-                          <Pressable
-                            onPress={() => onCopy(`v${entry.version} Secret`, entry.secret)}
-                            hitSlop={8}
+              {item.type === 'CARD' && item.cvv && (
+                <View style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>CVV</Text>
+                  <View style={styles.fieldRow}>
+                    <Text style={[styles.fieldVal, styles.mono]} selectable={cvvRevealed}>
+                      {cvvRevealed ? item.cvv : '•••'}
+                    </Text>
+                    <IconButton
+                      icon={cvvRevealed ? 'eye-off-outline' : 'eye-outline'}
+                      size={16}
+                      color={colors.textSoft}
+                      variant="elevated"
+                      accessibilityLabel={cvvRevealed ? 'Hide CVV' : 'Reveal CVV'}
+                      onPress={() => setCvvRevealed((r) => !r)}
+                      style={styles.smallIconBtn}
+                    />
+                    <IconButton
+                      icon="copy-outline"
+                      size={16}
+                      color={colors.primaryBright}
+                      variant="elevated"
+                      accessibilityLabel="Copy CVV"
+                      onPress={() => onCopy('CVV', item.cvv)}
+                      style={styles.smallIconBtn}
+                    />
+                  </View>
+                </View>
+              )}
+
+              {totp && (
+                <View style={styles.totpCard}>
+                  <View style={styles.totpHeader}>
+                    <Text style={styles.fieldLabel}>2FA AUTHENTICATOR CODE</Text>
+                    <Text style={styles.totpTimer}>{totp.secondsRemaining}s</Text>
+                  </View>
+                  <View style={styles.fieldRow}>
+                    <Text style={styles.totpCode}>
+                      {totp.code.slice(0, 3)} {totp.code.slice(3)}
+                    </Text>
+                    <IconButton
+                      icon="copy-outline"
+                      size={16}
+                      color={colors.primaryBright}
+                      variant="elevated"
+                      accessibilityLabel="Copy 2FA code"
+                      onPress={() => onCopy('2FA Code', totp.code)}
+                      style={styles.smallIconBtn}
+                    />
+                  </View>
+                  <View style={styles.totpBarTrack}>
+                    <View
+                      style={[
+                        styles.totpBarFill,
+                        { width: `${Math.round((totp.secondsRemaining / totp.period) * 100)}%` },
+                      ]}
+                    />
+                  </View>
+                </View>
+              )}
+
+              {item.customFields && item.customFields.length > 0 && (
+                <View style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>LINKED DETAILS ({item.customFields.length})</Text>
+                  {item.customFields.map((field) => {
+                    const isSensitive =
+                      field.kind === 'SECRET' || field.kind === 'PIN' || field.kind === 'CARD';
+                    const isShown = !isSensitive || Boolean(revealedFields[field.id]);
+                    return (
+                      <View key={field.id} style={styles.customFieldRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.customFieldLabel}>{field.label}</Text>
+                          <Text
+                            style={[styles.customFieldVal, isSensitive && styles.mono]}
+                            selectable={isShown}
                           >
-                            <Ionicons name="copy-outline" size={15} color={colors.textMuted} />
-                          </Pressable>
+                            {isShown ? field.value : '••••••••••••'}
+                          </Text>
                         </View>
-                      ))}
-                  </View>
-                )}
+                        {isSensitive && (
+                          <IconButton
+                            icon={isShown ? 'eye-off-outline' : 'eye-outline'}
+                            size={15}
+                            color={colors.textSoft}
+                            variant="elevated"
+                            accessibilityLabel={`Toggle ${field.label}`}
+                            onPress={() =>
+                              setRevealedFields((prev) => ({
+                                ...prev,
+                                [field.id]: !prev[field.id],
+                              }))
+                            }
+                            style={styles.smallIconBtn}
+                          />
+                        )}
+                        <IconButton
+                          icon="copy-outline"
+                          size={15}
+                          color={colors.primaryBright}
+                          variant="elevated"
+                          accessibilityLabel={`Copy ${field.label}`}
+                          onPress={() => onCopy(field.label, field.value)}
+                          style={styles.smallIconBtn}
+                        />
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
 
-                <PressableScale style={styles.deleteBtn} onPress={confirmDelete}>
-                  <Ionicons name="trash-outline" size={16} color={colors.danger} />
-                  <Text style={styles.deleteBtnText}>Delete Secret</Text>
-                </PressableScale>
-              </ScrollView>
-            </SafeAreaView>
-          </Animated.View>
-        </GestureDetector>
-      </GestureHandlerRootView>
-    </Modal>
+              <View style={styles.quickRow}>
+                {primary ? (
+                  <PrimaryGradientButton
+                    containerStyle={{ flex: 1 }}
+                    label={totp && item.type === 'AUTHENTICATOR' ? 'Copy 2FA Code' : '1-Tap Copy'}
+                    icon="copy-outline"
+                    onPress={() =>
+                      onCopy(
+                        totp && item.type === 'AUTHENTICATOR' ? '2FA Code' : item.title,
+                        totp && item.type === 'AUTHENTICATOR' ? totp.code : primary,
+                      )
+                    }
+                  />
+                ) : null}
+                <SecondaryButton
+                  containerStyle={{ flex: 1 }}
+                  label="Pin to Top"
+                  icon="pin-outline"
+                  onPress={() => {
+                    triggerHaptic('success');
+                    onPin(item);
+                    dismissSmooth();
+                  }}
+                />
+              </View>
+
+              {item.notes && (
+                <View style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>ENCRYPTED NOTES</Text>
+                  <Text style={styles.noteText} selectable>
+                    {item.notes}
+                  </Text>
+                </View>
+              )}
+
+              {item.history && item.history.length > 0 && (
+                <View style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>SECRET HISTORY TIMELINE</Text>
+                  {item.history
+                    .slice()
+                    .reverse()
+                    .map((entry, idx) => (
+                      <View key={`${entry.version}-${idx}`} style={styles.historyRow}>
+                        <View style={styles.historyDot} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.historyVersion}>Version {entry.version}</Text>
+                          <Text style={styles.historyDate}>
+                            {new Date(entry.updatedAt).toLocaleString()}
+                          </Text>
+                        </View>
+                        <IconButton
+                          icon="copy-outline"
+                          size={15}
+                          color={colors.textMuted}
+                          variant="elevated"
+                          accessibilityLabel={`Copy version ${entry.version}`}
+                          onPress={() => onCopy(`v${entry.version} Secret`, entry.secret)}
+                          style={styles.smallIconBtn}
+                        />
+                      </View>
+                    ))}
+                </View>
+              )}
+
+              <SecondaryButton
+                variant="danger"
+                icon="trash-outline"
+                label="Delete Entry"
+                loading={deleting}
+                onPress={confirmDelete}
+                style={{ marginTop: 4 }}
+              />
+            </ScrollView>
+          </SafeAreaView>
+        </Animated.View>
+      </GestureDetector>
+    </View>
   );
 }
 
 const createStyles = (c: WssColorPalette) => ({
+  overlayRoot: {
+    position: 'absolute' as const,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 120,
+  },
   scrim: {
     position: 'absolute' as const,
     top: 0,
@@ -387,16 +536,6 @@ const createStyles = (c: WssColorPalette) => ({
     paddingHorizontal: 18,
     paddingVertical: 10,
   },
-  navIconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: WSS_RADIUS.sm,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-  },
   topTitle: {
     color: c.text,
     fontSize: 16,
@@ -410,7 +549,7 @@ const createStyles = (c: WssColorPalette) => ({
   heroBox: {
     alignItems: 'center' as const,
     gap: 8,
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
   heroIcon: {
     width: 68,
@@ -426,6 +565,14 @@ const createStyles = (c: WssColorPalette) => ({
     fontSize: 22,
     fontWeight: '800' as const,
     letterSpacing: -0.4,
+    textAlign: 'center' as const,
+  },
+  badgesRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    flexWrap: 'wrap' as const,
+    justifyContent: 'center' as const,
   },
   typePill: {
     backgroundColor: c.surface,
@@ -440,13 +587,31 @@ const createStyles = (c: WssColorPalette) => ({
     fontWeight: '700' as const,
     letterSpacing: 0.7,
   },
+  tagPill: {
+    backgroundColor: c.primaryMuted,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  tagPillText: {
+    color: c.primaryBright,
+    fontSize: 11,
+    fontWeight: '700' as const,
+  },
+  sectionPath: {
+    color: '#38BDF8',
+    fontSize: 12,
+    fontWeight: '600' as const,
+  },
   fieldCard: {
     backgroundColor: c.surface,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.lg,
     padding: 14,
-    gap: 8,
+    gap: 10,
   },
   fieldLabel: {
     color: c.textDim,
@@ -468,15 +633,28 @@ const createStyles = (c: WssColorPalette) => ({
   mono: {
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
-  copyIconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: WSS_RADIUS.sm,
-    backgroundColor: c.bgElevated,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
+  smallIconBtn: {
+    width: 36,
+    height: 36,
+  },
+  customFieldRow: {
+    flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    justifyContent: 'center' as const,
+    gap: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: c.surfaceBorder,
+  },
+  customFieldLabel: {
+    color: c.textMuted,
+    fontSize: 11.5,
+    fontWeight: '600' as const,
+  },
+  customFieldVal: {
+    color: c.text,
+    fontSize: 14.5,
+    fontWeight: '700' as const,
+    marginTop: 2,
   },
   totpCard: {
     backgroundColor: c.primaryDark,
@@ -517,38 +695,7 @@ const createStyles = (c: WssColorPalette) => ({
   quickRow: {
     flexDirection: 'row' as const,
     gap: 10,
-  },
-  primaryBtn: {
-    flex: 1,
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 7,
-    backgroundColor: c.primary,
-    borderRadius: WSS_RADIUS.md,
-    paddingVertical: 13,
-  },
-  primaryBtnText: {
-    color: c.onPrimary,
-    fontSize: 14,
-    fontWeight: '700' as const,
-  },
-  secondaryBtn: {
-    flex: 1,
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 7,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    borderRadius: WSS_RADIUS.md,
-    paddingVertical: 13,
-  },
-  secondaryBtnText: {
-    color: c.textSoft,
-    fontSize: 14,
-    fontWeight: '700' as const,
+    alignItems: 'stretch' as const,
   },
   noteText: {
     color: c.textSoft,
@@ -575,22 +722,5 @@ const createStyles = (c: WssColorPalette) => ({
   historyDate: {
     color: c.textMuted,
     fontSize: 11.5,
-  },
-  deleteBtn: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 8,
-    backgroundColor: c.dangerMuted,
-    borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.3)',
-    borderRadius: WSS_RADIUS.md,
-    paddingVertical: 13,
-    marginTop: 4,
-  },
-  deleteBtnText: {
-    color: c.danger,
-    fontSize: 14,
-    fontWeight: '700' as const,
   },
 });

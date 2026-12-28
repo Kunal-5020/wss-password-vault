@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -13,9 +13,9 @@ export const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 export const EASE_IN_OUT = Easing.bezier(0.77, 0, 0.175, 1);
 export const EASE_SHEET = Easing.bezier(0.32, 0.72, 0, 1);
 
-/** Silky, deliberate Apple-style screen/modal spring (~520ms, zero overshoot). */
+/** Silky, deliberate Apple-style screen/modal spring (~500ms, zero overshoot). */
 export const SPRING_CRITICALLY_DAMPED = {
-  duration: 540,
+  duration: 500,
   dampingRatio: 1,
   reduceMotion: ReduceMotion.System,
 } as const;
@@ -43,26 +43,75 @@ export function rubberbandClamp(
   return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
 }
 
+const OUTER_LAYOUT_KEYS = new Set<keyof ViewStyle>([
+  'position',
+  'top',
+  'right',
+  'bottom',
+  'left',
+  'zIndex',
+  'flex',
+  'flexGrow',
+  'flexShrink',
+  'flexBasis',
+  'alignSelf',
+  'margin',
+  'marginTop',
+  'marginRight',
+  'marginBottom',
+  'marginLeft',
+  'marginHorizontal',
+  'marginVertical',
+  'width',
+]);
+
+function splitLayoutStyle(raw: StyleProp<ViewStyle>): {
+  outer: ViewStyle;
+  inner: ViewStyle;
+} {
+  const flat = StyleSheet.flatten(raw);
+  if (!flat) return { outer: {}, inner: {} };
+  const outer: Record<string, unknown> = {};
+  const inner: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(flat)) {
+    if (v === undefined) continue;
+    if (OUTER_LAYOUT_KEYS.has(k as keyof ViewStyle)) {
+      outer[k] = v;
+    } else {
+      inner[k] = v;
+    }
+  }
+  return { outer: outer as ViewStyle, inner: inner as ViewStyle };
+}
+
 interface PressableScaleProps {
   children: React.ReactNode;
   onPress?: () => void;
+  onLongPress?: () => void;
   disabled?: boolean;
-  style?: ViewStyle | ViewStyle[];
+  style?: StyleProp<ViewStyle>;
+  containerStyle?: StyleProp<ViewStyle>;
   hitSlop?: number;
+  accessibilityLabel?: string;
 }
 
 /**
- * Instant pointer-down response (120ms, scale 0.97) on the UI thread.
+ * Layout-safe UI-thread pressable (115ms, scale 0.97).
+ * Positioning/flex styles always stay on the outer Pressable so hit targets never desync.
  */
 export function PressableScale({
   children,
   onPress,
+  onLongPress,
   disabled = false,
   style,
+  containerStyle,
   hitSlop = 10,
+  accessibilityLabel,
 }: PressableScaleProps) {
   const reduced = useReducedMotion();
   const scale = useSharedValue(1);
+  const { outer, inner } = splitLayoutStyle(style);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.get() }],
@@ -70,20 +119,26 @@ export function PressableScale({
 
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={280}
       hitSlop={hitSlop}
-      pressRetentionOffset={16}
+      pressRetentionOffset={20}
+      style={[outer, containerStyle]}
       onPressIn={() => {
         if (disabled || reduced) return;
-        scale.set(withTiming(0.97, { duration: 120, easing: EASE_OUT }));
+        scale.set(withTiming(0.97, { duration: 115, easing: EASE_OUT }));
       }}
       onPressOut={() => {
         if (reduced) return;
-        scale.set(withTiming(1, { duration: 160, easing: EASE_OUT }));
+        scale.set(withTiming(1, { duration: 150, easing: EASE_OUT }));
       }}
     >
-      <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>
+      <Animated.View style={[inner, animatedStyle]}>{children}</Animated.View>
     </Pressable>
   );
 }

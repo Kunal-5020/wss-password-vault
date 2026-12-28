@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { exportTransferBackup, importTransferBackup } from '../backup-transfer';
+import {
+  exportTransferBackup,
+  importTransferBackup,
+  importTransferBackupBundle,
+} from '../backup-transfer';
 import {
   decryptMobilePayload,
   deriveMobileMasterKeys,
@@ -8,7 +12,7 @@ import {
   getSecureRandomBytes,
   sha1Hex,
 } from '../mobile-vault-crypto';
-import { generateTotpCode } from '../totp';
+import { generateTotpCode, parseOtpAuthUri } from '../totp';
 import {
   analyzeVaultHealth,
   checkPasswordBreaches,
@@ -63,6 +67,7 @@ describe('ZeroKeep Offline Vault Crypto & Backup', () => {
         category: 'Finance',
         cardNumber: '4111222233334444',
         expiry: '08/29',
+        cvv: '842',
         updatedAt: '2026-12-26T10:00:00Z',
       },
     ];
@@ -76,6 +81,7 @@ describe('ZeroKeep Offline Vault Crypto & Backup', () => {
     expect(restored).toHaveLength(2);
     expect(restored[0]?.password).toBe('SuperSecret!99');
     expect(restored[1]?.cardNumber).toBe('4111222233334444');
+    expect(restored[1]?.cvv).toBe('842');
 
     await expect(importTransferBackup(exportedJson, 'wrongpass')).rejects.toThrow(
       /Wrong transfer passphrase/i,
@@ -164,5 +170,65 @@ describe('ZeroKeep Offline Vault Crypto & Backup', () => {
   it('generates standard 6-digit RFC 6238 TOTP authenticator codes', () => {
     const totp = generateTotpCode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59_000, 30);
     expect(totp?.code).toBe('287082');
+
+    const parsed = parseOtpAuthUri(
+      'otpauth://totp/GitHub:kunal@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub',
+    );
+    expect(parsed.secret).toBe('JBSWY3DPEHPK3PXP');
+    expect(parsed.issuer).toBe('GitHub');
+    expect(parsed.accountName).toBe('kunal@example.com');
+  });
+
+  it('preserves branching sections, authenticator entries, and multi-field bundles across export/import', async () => {
+    const sections = [
+      { id: 'sec-bank', name: 'Banking Details', createdAt: '2026-12-27T10:00:00Z' },
+      {
+        id: 'sec-sbi',
+        name: 'SBI Account',
+        parentId: 'sec-bank',
+        createdAt: '2026-12-27T10:01:00Z',
+      },
+    ];
+    const items = [
+      {
+        id: 'sbi-bundle',
+        version: 1,
+        type: 'LOGIN' as const,
+        title: 'SBI NetBanking',
+        category: 'Finance',
+        accountTag: 'Savings',
+        sectionId: 'sec-sbi',
+        username: 'sbi_user_01',
+        password: 'BankSecret!99',
+        customFields: [
+          { id: 'cf-1', label: 'Account No.', value: '30123456789', kind: 'ACCOUNT' as const },
+          { id: 'cf-2', label: 'ATM PIN', value: '4821', kind: 'PIN' as const },
+        ],
+        updatedAt: '2026-12-27T10:02:00Z',
+      },
+      {
+        id: 'auth-1',
+        version: 1,
+        type: 'AUTHENTICATOR' as const,
+        title: 'GitHub',
+        issuer: 'GitHub',
+        accountTag: 'Personal',
+        username: 'kunal',
+        totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+        category: '2FA',
+        updatedAt: '2026-12-27T10:03:00Z',
+      },
+    ];
+
+    const json = await exportTransferBackup(items, 'bundlePass1', sections);
+    expect(json).not.toContain('30123456789');
+    expect(json).not.toContain('BankSecret!99');
+
+    const bundle = await importTransferBackupBundle(json, 'bundlePass1');
+    expect(bundle.sections).toHaveLength(2);
+    expect(bundle.sections[1]?.parentId).toBe('sec-bank');
+    expect(bundle.items[0]?.accountTag).toBe('Savings');
+    expect(bundle.items[0]?.customFields).toHaveLength(2);
+    expect(bundle.items[1]?.type).toBe('AUTHENTICATOR');
   });
 });

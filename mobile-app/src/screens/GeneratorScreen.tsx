@@ -1,9 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, ScrollView, Text, View } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { generateCustomPassword, generatePassphrase } from '../lib/vault-health';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
+import { EASE_OUT, PressableScale } from '../components/Motion';
 import {
+  IconButton,
   PrimaryGradientButton,
   SegmentedControl,
   triggerHaptic,
@@ -17,6 +26,7 @@ interface GeneratorScreenProps {
 export function GeneratorScreen({ onCopy }: GeneratorScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
+  const reduced = useReducedMotion();
   const [kind, setKind] = useState<'PASSWORD' | 'PASSPHRASE'>('PASSWORD');
   const [length, setLength] = useState(20);
   const [wordCount, setWordCount] = useState(5);
@@ -24,6 +34,9 @@ export function GeneratorScreen({ onCopy }: GeneratorScreenProps) {
   const [numbers, setNumbers] = useState(true);
   const [symbols, setSymbols] = useState(true);
   const [seed, setSeed] = useState(0);
+  const [copiedPulse, setCopiedPulse] = useState(false);
+
+  const previewScale = useSharedValue(1);
 
   const generated = useMemo(() => {
     void seed;
@@ -33,10 +46,31 @@ export function GeneratorScreen({ onCopy }: GeneratorScreenProps) {
     return generateCustomPassword({ length, uppercase, numbers, symbols });
   }, [kind, length, numbers, seed, symbols, uppercase, wordCount]);
 
+  function pulsePreview() {
+    if (reduced) return;
+    previewScale.set(
+      withSequence(
+        withTiming(0.98, { duration: 80, easing: EASE_OUT }),
+        withTiming(1, { duration: 180, easing: EASE_OUT }),
+      ),
+    );
+  }
+
   function regenerate() {
     triggerHaptic('light');
     setSeed((s) => s + 1);
+    pulsePreview();
   }
+
+  function handleCopyValue(label: string, val: string) {
+    onCopy(label, val);
+    setCopiedPulse(true);
+    setTimeout(() => setCopiedPulse(false), 1600);
+  }
+
+  const previewAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: previewScale.get() }],
+  }));
 
   return (
     <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
@@ -47,14 +81,17 @@ export function GeneratorScreen({ onCopy }: GeneratorScreenProps) {
 
       <SegmentedControl<'PASSWORD' | 'PASSPHRASE'>
         value={kind}
-        onChange={setKind}
+        onChange={(next) => {
+          setKind(next);
+          pulsePreview();
+        }}
         options={[
           { value: 'PASSWORD', label: 'Password', icon: 'key-outline' },
           { value: 'PASSPHRASE', label: 'Passphrase', icon: 'text-outline' },
         ]}
       />
 
-      <View style={styles.previewCard}>
+      <Animated.View style={[styles.previewCard, previewAnimStyle]}>
         <Text style={styles.generatedText} selectable>
           {generated.split('').map((ch, idx) => {
             const isDigit = /\d/.test(ch);
@@ -80,57 +117,77 @@ export function GeneratorScreen({ onCopy }: GeneratorScreenProps) {
             </Text>
           </View>
           <View style={styles.previewActions}>
-            <Pressable style={styles.iconBtn} onPress={regenerate}>
-              <Ionicons name="refresh" size={18} color={colors.textSoft} />
-            </Pressable>
-            <Pressable
-              style={styles.copyBtn}
-              onPress={() => onCopy(kind === 'PASSWORD' ? 'Generated Password' : 'Passphrase', generated)}
+            <IconButton
+              icon="refresh"
+              size={18}
+              color={colors.textSoft}
+              variant="elevated"
+              accessibilityLabel="Regenerate password"
+              onPress={regenerate}
+            />
+            <PressableScale
+              accessibilityLabel="Copy generated secret"
+              hitSlop={8}
+              style={[styles.copyBtn, copiedPulse && { backgroundColor: colors.success }]}
+              onPress={() =>
+                handleCopyValue(
+                  kind === 'PASSWORD' ? 'Generated Password' : 'Passphrase',
+                  generated,
+                )
+              }
             >
-              <Ionicons name="copy-outline" size={15} color={colors.onPrimary} />
-              <Text style={styles.copyBtnText}>Copy</Text>
-            </Pressable>
+              <Ionicons
+                name={copiedPulse ? 'checkmark' : 'copy-outline'}
+                size={15}
+                color={colors.onPrimary}
+              />
+              <Text style={styles.copyBtnText}>{copiedPulse ? 'Copied' : 'Copy'}</Text>
+            </PressableScale>
           </View>
         </View>
-      </View>
+      </Animated.View>
 
       <View style={styles.card}>
         <View style={styles.lenRow}>
-          <Text style={styles.cardLabel}>
-            {kind === 'PASSWORD' ? 'Length' : 'Words'}
-          </Text>
+          <Text style={styles.cardLabel}>{kind === 'PASSWORD' ? 'Length' : 'Words'}</Text>
           <Text style={styles.lenValue}>{kind === 'PASSWORD' ? length : wordCount}</Text>
         </View>
 
         <View style={styles.presetRow}>
           {kind === 'PASSWORD'
             ? [12, 16, 20, 24, 32].map((n) => (
-                <Pressable
+                <PressableScale
                   key={n}
+                  hitSlop={6}
+                  accessibilityLabel={`${n} characters`}
                   style={[styles.presetPill, length === n && styles.presetPillActive]}
                   onPress={() => {
-                    triggerHaptic('light');
+                    triggerHaptic('selection');
                     setLength(n);
+                    pulsePreview();
                   }}
                 >
                   <Text style={[styles.presetText, length === n && styles.presetTextActive]}>
                     {n}
                   </Text>
-                </Pressable>
+                </PressableScale>
               ))
             : [3, 4, 5, 6, 7].map((n) => (
-                <Pressable
+                <PressableScale
                   key={n}
+                  hitSlop={6}
+                  accessibilityLabel={`${n} words`}
                   style={[styles.presetPill, wordCount === n && styles.presetPillActive]}
                   onPress={() => {
-                    triggerHaptic('light');
+                    triggerHaptic('selection');
                     setWordCount(n);
+                    pulsePreview();
                   }}
                 >
                   <Text style={[styles.presetText, wordCount === n && styles.presetTextActive]}>
                     {n} words
                   </Text>
-                </Pressable>
+                </PressableScale>
               ))}
         </View>
 
@@ -140,19 +197,28 @@ export function GeneratorScreen({ onCopy }: GeneratorScreenProps) {
               icon="text-outline"
               title="Uppercase (A–Z)"
               value={uppercase}
-              onValueChange={setUppercase}
+              onValueChange={(v) => {
+                setUppercase(v);
+                pulsePreview();
+              }}
             />
             <VaultSwitchRow
               icon="calculator-outline"
               title="Numbers (0–9)"
               value={numbers}
-              onValueChange={setNumbers}
+              onValueChange={(v) => {
+                setNumbers(v);
+                pulsePreview();
+              }}
             />
             <VaultSwitchRow
               icon="at-outline"
               title="Symbols (!@#$)"
               value={symbols}
-              onValueChange={setSymbols}
+              onValueChange={(v) => {
+                setSymbols(v);
+                pulsePreview();
+              }}
             />
           </View>
         )}
@@ -167,7 +233,8 @@ export function GeneratorScreen({ onCopy }: GeneratorScreenProps) {
               ? generatePassphrase(wordCount)
               : generateCustomPassword({ length, uppercase, numbers, symbols });
           setSeed((s) => s + 1);
-          onCopy('Password', next);
+          pulsePreview();
+          handleCopyValue('Password', next);
         }}
       />
     </ScrollView>
@@ -229,24 +296,14 @@ const createStyles = (c: WssColorPalette) => ({
     alignItems: 'center' as const,
     gap: 8,
   },
-  iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: WSS_RADIUS.sm,
-    backgroundColor: c.bgElevated,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-  },
   copyBtn: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 5,
     backgroundColor: c.primary,
     borderRadius: WSS_RADIUS.sm,
-    paddingHorizontal: 12,
-    height: 36,
+    paddingHorizontal: 13,
+    height: 38,
   },
   copyBtnText: {
     color: c.onPrimary,
@@ -286,8 +343,8 @@ const createStyles = (c: WssColorPalette) => ({
     borderWidth: 1,
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.sm,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
   },
   presetPillActive: {
     backgroundColor: c.primary,

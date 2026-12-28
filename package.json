@@ -3,19 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "workspaces": [
-    "server",
-    "mobile-app",
-    "contracts"
+    "mobile-app"
   ],
   "scripts": {
-    "dev:server": "npm run dev --workspace=@wss-vault/api",
+    "start": "npm run start --workspace=@wss-vault/mobile",
     "dev:mobile": "npm run start --workspace=@wss-vault/mobile",
+    "android": "npm run android --workspace=@wss-vault/mobile",
+    "ios": "npm run ios --workspace=@wss-vault/mobile",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "db:generate": "npm run db:generate --workspace=@wss-vault/api",
-    "db:validate": "npm run db:validate --workspace=@wss-vault/api",
-    "db:migrate": "npm run db:migrate --workspace=@wss-vault/api"
+    "test": "npm run test --workspaces --if-present"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

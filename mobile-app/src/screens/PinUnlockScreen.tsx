@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Text, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import Animated, {
   ReduceMotion,
   useAnimatedStyle,
@@ -17,11 +18,13 @@ import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '
 import { AnimatedBackdrop } from '../components/AnimatedBackdrop';
 import { AnimatedWssLogo } from '../components/AnimatedWssLogo';
 import { EASE_OUT } from '../components/Motion';
-import { PrimaryGradientButton, triggerHaptic, VaultTextField } from '../components/VaultUI';
+import { PrimaryGradientButton, SecondaryButton, VaultTextField } from '../components/VaultUI';
 
 interface PinUnlockScreenProps {
   profile: LocalVaultProfile;
   backgroundTheme?: VaultBackgroundTheme;
+  biometricLabel?: string;
+  deviceSecurityAvailable?: boolean;
   loading: boolean;
   error: string | null;
   onUnlockWithPassword: (password: string) => Promise<void>;
@@ -29,11 +32,14 @@ interface PinUnlockScreenProps {
 }
 
 /**
- * Clean offline unlock gate supporting custom App Password/PIN or Device Screen Lock.
+ * Offline unlock gate that clearly states which lock method is being requested
+ * (Phone Fingerprint/Screen Lock vs Custom ZeroKeep App Password/PIN) before prompting.
  */
 export function PinUnlockScreen({
   profile,
   backgroundTheme = 'AURORA',
+  biometricLabel = 'Fingerprint / Screen Lock',
+  deviceSecurityAvailable = true,
   loading,
   error,
   onUnlockWithPassword,
@@ -43,29 +49,36 @@ export function PinUnlockScreen({
   const styles = useThemedStyles(createStyles);
   const reduced = useReducedMotion();
   const [password, setPassword] = useState('');
+  const autoPromptedRef = useRef(false);
   const shakeX = useSharedValue(0);
   const enterOpacity = useSharedValue(reduced ? 1 : 0);
-  const enterY = useSharedValue(reduced ? 0 : 18);
+  const enterY = useSharedValue(reduced ? 0 : 14);
+
+  const isDeviceMode = profile.lockMode === 'DEVICE';
+  const hasBioFallback = profile.lockMode === 'PASSWORD' && profile.biometricsEnabled && deviceSecurityAvailable;
 
   useEffect(() => {
     if (reduced) return;
-    enterOpacity.set(withTiming(1, { duration: 480, easing: EASE_OUT }));
+    enterOpacity.set(withTiming(1, { duration: 320, easing: EASE_OUT }));
     enterY.set(
-      withSpring(0, { duration: 540, dampingRatio: 1, reduceMotion: ReduceMotion.System }),
+      withSpring(0, { duration: 420, dampingRatio: 1, reduceMotion: ReduceMotion.System }),
     );
   }, [enterOpacity, enterY, reduced]);
 
+  // Wait briefly so the user sees the clear "Asking for Phone Fingerprint / Screen Lock" UI
+  // before the OS biometric prompt slides over the screen, and fire at most once per mount.
   useEffect(() => {
-    if (profile.lockMode === 'DEVICE') {
+    if (!isDeviceMode || autoPromptedRef.current) return;
+    autoPromptedRef.current = true;
+    const timer = setTimeout(() => {
       onUnlockWithDevice().catch(() => undefined);
-    }
-    // Prompt once automatically on Device Lock screen mount
+    }, 340);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile.lockMode]);
+  }, [isDeviceMode]);
 
   useEffect(() => {
-    if (!error) return;
-    if (reduced) return;
+    if (!error || reduced) return;
     shakeX.set(
       withSequence(
         withTiming(10, { duration: 55, easing: EASE_OUT }),
@@ -81,82 +94,112 @@ export function PinUnlockScreen({
     transform: [{ translateY: enterY.get() }, { translateX: shakeX.get() }],
   }));
 
+  const lockBadgeText = isDeviceMode
+    ? `ASKING FOR: PHONE ${biometricLabel.toUpperCase()}`
+    : hasBioFallback
+      ? `ASKING FOR: APP PASSWORD OR ${biometricLabel.toUpperCase()}`
+      : 'ASKING FOR: CUSTOM APP PASSWORD / PIN';
+
+  const lockInstruction = isDeviceMode
+    ? `Verify with your phone's ${biometricLabel} or device screen PIN to unlock ZeroKeep.`
+    : hasBioFallback
+      ? `Enter the custom ZeroKeep password/PIN you created, or tap ${biometricLabel} below.`
+      : 'Enter the custom ZeroKeep password or PIN you created (not your phone screen PIN).';
+
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
       <AnimatedBackdrop variant={backgroundTheme} scrimOpacity={0.34} />
 
-      <KeyboardAvoidingView
+      <KeyboardAwareScrollView
+        bottomOffset={24}
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
-        <Animated.View style={[styles.inner, bodyAnimStyle]}>
-          <View style={styles.headerBlock}>
-            <AnimatedWssLogo size={102} showOrbit />
-            <View style={styles.userPill}>
-              <View style={[styles.modeDot, { backgroundColor: colors.success }]} />
-              <Text style={styles.userPillText}>ZeroKeep • Offline Vault</Text>
-            </View>
-            <Text style={styles.welcomeTitle}>Welcome back, {profile.displayName}</Text>
-            <Text style={styles.welcomeSub}>
-              {profile.lockMode === 'DEVICE'
-                ? 'Unlock using your phone fingerprint or screen lock'
-                : 'Enter your App Lock password or PIN to continue'}
-            </Text>
-          </View>
-
-          <View style={styles.card}>
-            {error && (
-              <View style={styles.errorBanner}>
-                <Ionicons name="alert-circle" size={18} color={colors.danger} />
-                <Text style={styles.errorText}>{error}</Text>
+          <Animated.View style={[styles.inner, bodyAnimStyle]}>
+            <View style={styles.headerBlock}>
+              <AnimatedWssLogo size={102} showOrbit />
+              <View style={styles.userPill}>
+                <View style={[styles.modeDot, { backgroundColor: colors.success }]} />
+                <Text style={styles.userPillText}>ZeroKeep • Offline Vault</Text>
               </View>
-            )}
+              <Text style={styles.welcomeTitle}>
+                {profile.displayName && profile.displayName !== 'My Vault'
+                  ? `Welcome back, ${profile.displayName}`
+                  : 'ZeroKeep Locked'}
+              </Text>
+            </View>
 
-            {profile.lockMode === 'PASSWORD' ? (
-              <>
-                <VaultTextField
-                  label="App Lock Password / PIN"
-                  icon="lock-closed-outline"
-                  placeholder="Enter your lock password"
-                  value={password}
-                  onChangeText={setPassword}
-                  secureTextEntry
+            <View style={styles.card}>
+              <View style={styles.lockTypeBanner}>
+                <Ionicons
+                  name={isDeviceMode ? 'finger-print-outline' : 'keypad-outline'}
+                  size={16}
+                  color={colors.primaryBright}
                 />
-                <PrimaryGradientButton
-                  label="Unlock ZeroKeep"
-                  icon="lock-open-outline"
-                  loading={loading}
-                  onPress={() => onUnlockWithPassword(password).catch(() => undefined)}
-                />
-                {profile.biometricsEnabled && (
-                  <Pressable
-                    style={styles.bioBtn}
-                    onPress={() => {
-                      triggerHaptic('light');
-                      onUnlockWithDevice().catch(() => undefined);
+                <Text style={styles.lockTypeText}>{lockBadgeText}</Text>
+              </View>
+
+              <Text style={styles.lockInstruction}>{lockInstruction}</Text>
+
+              {error && (
+                <View style={styles.errorBanner}>
+                  <Ionicons name="alert-circle" size={18} color={colors.danger} />
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+              )}
+
+              {profile.lockMode === 'PASSWORD' ? (
+                <>
+                  <VaultTextField
+                    label="ZeroKeep App Password / PIN"
+                    icon="lock-closed-outline"
+                    placeholder="Enter your custom ZeroKeep password"
+                    value={password}
+                    onChangeText={setPassword}
+                    secureTextEntry
+                    returnKeyType="done"
+                    onSubmitEditing={() => {
+                      if (!loading && password.trim()) {
+                        onUnlockWithPassword(password).catch(() => undefined);
+                      }
                     }}
-                  >
-                    <Ionicons name="finger-print" size={20} color={colors.primaryBright} />
-                    <Text style={styles.bioBtnText}>Use Fingerprint / Screen Lock</Text>
-                  </Pressable>
-                )}
-              </>
-            ) : (
-              <PrimaryGradientButton
-                label="Unlock with Fingerprint / Screen Lock"
-                icon="finger-print"
-                loading={loading}
-                onPress={() => onUnlockWithDevice().catch(() => undefined)}
-              />
-            )}
-          </View>
+                  />
+                  <PrimaryGradientButton
+                    label="Unlock ZeroKeep"
+                    loadingLabel="Verifying Password..."
+                    icon="lock-open-outline"
+                    loading={loading}
+                    disabled={!password.trim()}
+                    onPress={() => onUnlockWithPassword(password).catch(() => undefined)}
+                  />
+                  {hasBioFallback && (
+                    <SecondaryButton
+                      icon="finger-print"
+                      label={`Unlock with ${biometricLabel}`}
+                      disabled={loading}
+                      onPress={() => onUnlockWithDevice().catch(() => undefined)}
+                    />
+                  )}
+                </>
+              ) : (
+                <PrimaryGradientButton
+                  label={`Unlock with ${biometricLabel}`}
+                  loadingLabel={`Waiting for ${biometricLabel}...`}
+                  icon="finger-print"
+                  loading={loading}
+                  onPress={() => onUnlockWithDevice().catch(() => undefined)}
+                />
+              )}
+            </View>
 
-          <View style={styles.footerPill}>
-            <Ionicons name="shield-checkmark-outline" size={14} color={colors.textMuted} />
-            <Text style={styles.footerText}>All secrets stay encrypted inside this phone</Text>
-          </View>
+            <View style={styles.footerPill}>
+              <Ionicons name="shield-checkmark-outline" size={14} color={colors.textMuted} />
+              <Text style={styles.footerText}>All secrets stay encrypted inside this phone</Text>
+            </View>
         </Animated.View>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 }
@@ -166,17 +209,21 @@ const createStyles = (c: WssColorPalette) => ({
     flex: 1,
     backgroundColor: c.bg,
   },
+  scrollContent: {
+    flexGrow: 1,
+  },
   inner: {
     flex: 1,
     alignItems: 'center' as const,
     justifyContent: 'space-between' as const,
     paddingHorizontal: 22,
     paddingVertical: 24,
+    gap: 18,
   },
   headerBlock: {
     alignItems: 'center' as const,
     gap: 8,
-    marginTop: 12,
+    marginTop: 10,
   },
   userPill: {
     flexDirection: 'row' as const,
@@ -207,11 +254,6 @@ const createStyles = (c: WssColorPalette) => ({
     marginTop: 2,
     textAlign: 'center' as const,
   },
-  welcomeSub: {
-    color: c.textMuted,
-    fontSize: 13.5,
-    textAlign: 'center' as const,
-  },
   card: {
     width: '100%' as const,
     backgroundColor: c.bgElevated,
@@ -220,6 +262,29 @@ const createStyles = (c: WssColorPalette) => ({
     borderRadius: WSS_RADIUS.xl,
     padding: 18,
     gap: 14,
+  },
+  lockTypeBanner: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    backgroundColor: c.primaryMuted,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.sm,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  lockTypeText: {
+    flex: 1,
+    color: c.primaryBright,
+    fontSize: 11,
+    fontWeight: '800' as const,
+    letterSpacing: 0.6,
+  },
+  lockInstruction: {
+    color: c.textMuted,
+    fontSize: 13,
+    lineHeight: 19,
   },
   errorBanner: {
     flexDirection: 'row' as const,
@@ -236,22 +301,6 @@ const createStyles = (c: WssColorPalette) => ({
     color: c.dangerText,
     fontSize: 13,
     fontWeight: '600' as const,
-  },
-  bioBtn: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    gap: 8,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    borderRadius: WSS_RADIUS.md,
-    paddingVertical: 12,
-  },
-  bioBtnText: {
-    color: c.textSoft,
-    fontSize: 14,
-    fontWeight: '700' as const,
   },
   footerPill: {
     flexDirection: 'row' as const,

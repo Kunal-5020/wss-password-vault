@@ -3,6 +3,48 @@ import { sha1 } from '@noble/hashes/legacy.js';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
+export interface ParsedOtpAuth {
+  secret: string;
+  issuer?: string;
+  accountName?: string;
+}
+
+/**
+ * Parses an otpauth://totp/... QR payload or raw Base32 setup key completely offline.
+ */
+export function parseOtpAuthUri(raw: string): ParsedOtpAuth {
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith('otpauth://')) {
+    return { secret: normalizeTotpSecret(trimmed) };
+  }
+
+  const secretMatch = trimmed.match(/[?&]secret=([A-Za-z2-7]+)/i);
+  const issuerMatch = trimmed.match(/[?&]issuer=([^&#]+)/i);
+  const pathMatch = trimmed.match(/^otpauth:\/\/(?:totp|hotp)\/([^?#]+)/i);
+
+  let issuer = issuerMatch?.[1] ? decodeURIComponent(issuerMatch[1]).trim() : undefined;
+  let accountName: string | undefined;
+
+  if (pathMatch?.[1]) {
+    const label = decodeURIComponent(pathMatch[1]).trim();
+    const colonIdx = label.indexOf(':');
+    if (colonIdx !== -1) {
+      const labelIssuer = label.slice(0, colonIdx).trim();
+      const labelAcct = label.slice(colonIdx + 1).trim();
+      if (!issuer && labelIssuer) issuer = labelIssuer;
+      if (labelAcct) accountName = labelAcct;
+    } else if (label) {
+      accountName = label;
+    }
+  }
+
+  return {
+    secret: secretMatch?.[1] ? secretMatch[1].toUpperCase() : '',
+    issuer,
+    accountName,
+  };
+}
+
 export function normalizeTotpSecret(raw: string): string {
   // Support otpauth://totp/...?secret=XXXX URLs or raw Base32 secrets
   const trimmed = raw.trim();
