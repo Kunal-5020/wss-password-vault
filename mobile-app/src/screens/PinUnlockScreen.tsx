@@ -65,17 +65,17 @@ export function PinUnlockScreen({
     );
   }, [enterOpacity, enterY, reduced]);
 
-  // Wait briefly so the user sees the clear "Asking for Phone Fingerprint / Screen Lock" UI
-  // before the OS biometric prompt slides over the screen, and fire at most once per mount.
+  // Wait briefly so the user sees the clear lock banner before the OS biometric prompt slides over,
+  // and fire at most once per mount (supports both Phone Screen Lock and App Password + Biometrics).
   useEffect(() => {
-    if (!isDeviceMode || autoPromptedRef.current) return;
+    if ((!isDeviceMode && !hasBioFallback) || autoPromptedRef.current) return;
     autoPromptedRef.current = true;
     const timer = setTimeout(() => {
       onUnlockWithDevice().catch(() => undefined);
     }, 340);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDeviceMode]);
+  }, [hasBioFallback, isDeviceMode]);
 
   useEffect(() => {
     if (!error || reduced) return;

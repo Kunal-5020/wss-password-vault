@@ -1,8 +1,14 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Text, View } from 'react-native';
 import Animated, { FadeInDown, FadeOutUp } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import type { MobileVaultItem } from '../lib/mobile-vault-crypto';
+import {
+  clearQuickCopyNotification,
+  isQuickCopyNotificationSupported,
+  showQuickCopyNotification,
+} from '../lib/quick-notify';
+import { generateTotpCode } from '../lib/totp';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { EASE_OUT } from './Motion';
 import { getPrimarySecret } from './SecretCard';
@@ -18,6 +24,22 @@ export function QuickCopyDock({ item, onCopy, onDismiss }: QuickCopyDockProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
   const primary = getPrimarySecret(item);
+  const rawTotpSecret =
+    item.totpSecret?.trim() ||
+    item.customFields?.find((f) => f.kind === 'TOTP' && f.value.trim())?.value ||
+    '';
+  const [notifying, setNotifying] = useState(false);
+  const canNotify = isQuickCopyNotificationSupported();
+
+  async function toggleNotifyBar() {
+    if (notifying) {
+      clearQuickCopyNotification();
+      setNotifying(false);
+      return;
+    }
+    const ok = await showQuickCopyNotification(item.title, item.username, primary);
+    setNotifying(ok);
+  }
 
   return (
     <Animated.View
@@ -32,13 +54,34 @@ export function QuickCopyDock({ item, onCopy, onDismiss }: QuickCopyDockProps) {
             QUICK COPY • {item.title.toUpperCase()}
           </Text>
         </View>
+        {canNotify && (
+          <IconButton
+            icon={notifying ? 'notifications' : 'notifications-outline'}
+            size={15}
+            color={notifying ? colors.success : colors.primaryBright}
+            variant="elevated"
+            accessibilityLabel={
+              notifying
+                ? 'Clear notification quick-copy controls'
+                : 'Mirror quick-copy to Android notification shade'
+            }
+            onPress={() => {
+              void toggleNotifyBar();
+            }}
+            style={styles.closeBtn}
+          />
+        )}
         <IconButton
           icon="close"
           size={16}
           color={colors.textMuted}
           variant="elevated"
           accessibilityLabel="Unpin quick copy"
-          onPress={onDismiss}
+          onPress={() => {
+            clearQuickCopyNotification();
+            setNotifying(false);
+            onDismiss();
+          }}
           style={styles.closeBtn}
         />
       </View>
@@ -61,6 +104,17 @@ export function QuickCopyDock({ item, onCopy, onDismiss }: QuickCopyDockProps) {
             onPress={() => onCopy('Secret', primary)}
           />
         )}
+        {rawTotpSecret ? (
+          <SecondaryButton
+            compact
+            icon="timer-outline"
+            label="2FA"
+            onPress={() => {
+              const totp = generateTotpCode(rawTotpSecret);
+              if (totp) onCopy('2FA Code', totp.code);
+            }}
+          />
+        ) : null}
       </View>
     </Animated.View>
   );

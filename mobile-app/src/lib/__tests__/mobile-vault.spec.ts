@@ -13,10 +13,15 @@ import {
   sha1Hex,
 } from '../mobile-vault-crypto';
 import { generateTotpCode, parseOtpAuthUri } from '../totp';
+import { parseExternalPasswordExport } from '../external-import';
+import { formatFieldsAsDotEnv, formatSectionItemsAsDotEnv, parseDotEnvLines } from '../env-bundle';
 import {
   analyzeVaultHealth,
   checkPasswordBreaches,
+  DEV_SECRET_PRESETS,
+  findAgedPasswords,
   generateCustomPassword,
+  generateDevSecret,
   generatePassphrase,
   isCommonPasswordOffline,
 } from '../vault-health';
@@ -230,5 +235,110 @@ describe('ZeroKeep Offline Vault Crypto & Backup', () => {
     expect(bundle.items[0]?.accountTag).toBe('Savings');
     expect(bundle.items[0]?.customFields).toHaveLength(2);
     expect(bundle.items[1]?.type).toBe('AUTHENTICATOR');
+  });
+
+  it('generates developer & app secrets cleanly across Hex, Base64URL, DB-safe, and UUID v4 formats', () => {
+    expect(DEV_SECRET_PRESETS.length).toBeGreaterThanOrEqual(6);
+
+    const sessionHex = generateDevSecret({ format: 'HEX', bytes: 32 });
+    expect(sessionHex).toMatch(/^[0-9a-f]{64}$/);
+
+    const sessionB64u = generateDevSecret({ format: 'BASE64URL', bytes: 32 });
+    expect(sessionB64u).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    const apiKey = generateDevSecret({
+      format: 'ALPHANUMERIC',
+      bytes: 28,
+      prefix: 'sk_live_',
+    });
+    expect(apiKey.startsWith('sk_live_')).toBe(true);
+    expect(apiKey).toHaveLength('sk_live_'.length + 28);
+
+    const dbPass = generateDevSecret({ format: 'URL_SAFE', bytes: 24 });
+    expect(dbPass).toMatch(/^[A-Za-z0-9._~-]{24}$/);
+
+    const uuid = generateDevSecret({ format: 'UUID' });
+    expect(uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+
+  it('parses and formats project .env bundles cleanly without breaking linked fields', () => {
+    const parsed = parseDotEnvLines(
+      '# App Secrets\nexport SESSION_SECRET="abc=123"\nAPI_KEY=sk_live_xyz\n\nINVALID LINE\nDB_PASS=\'pass#word\'',
+    );
+    expect(parsed).toEqual([
+      { key: 'SESSION_SECRET', value: 'abc=123' },
+      { key: 'API_KEY', value: 'sk_live_xyz' },
+      { key: 'DB_PASS', value: 'pass#word' },
+    ]);
+
+    const formatted = formatFieldsAsDotEnv([
+      { id: '1', label: 'Session Secret', value: 'token_val', kind: 'SECRET' },
+      { id: '2', label: 'API_KEY', value: 'has space', kind: 'SECRET' },
+    ]);
+    expect(formatted).toBe('SESSION_SECRET=token_val\nAPI_KEY="has space"');
+  });
+
+  it('imports Chrome CSV and Bitwarden JSON exports completely offline', () => {
+    const csv = 'name,url,username,password,note\n"Acme App","https://app.acme.dev/login",dev@acme.dev,"p@ss,123","Dev login"';
+    const csvRes = parseExternalPasswordExport(csv);
+    expect(csvRes.items).toHaveLength(1);
+    expect(csvRes.items[0]?.title).toBe('Acme App');
+    expect(csvRes.items[0]?.password).toBe('p@ss,123');
+    expect(csvRes.items[0]?.websiteUrl).toBe('https://app.acme.dev/login');
+
+    const bwJson = JSON.stringify({
+      items: [
+        {
+          type: 1,
+          name: 'Cloudflare',
+          login: {
+            username: 'ops@acme.dev',
+            password: 'BwStrong!Password99',
+            totp: 'JBSWY3DPEHPK3PXP',
+            uris: [{ uri: 'https://dash.cloudflare.com' }],
+          },
+          fields: [{ name: 'API Token', value: 'cf_tok_123', type: 1 }],
+        },
+      ],
+    });
+    const bwRes = parseExternalPasswordExport(bwJson);
+    expect(bwRes.items).toHaveLength(1);
+    expect(bwRes.items[0]?.totpSecret).toBe('JBSWY3DPEHPK3PXP');
+    expect(bwRes.items[0]?.customFields?.[0]?.label).toBe('API Token');
+  });
+
+  it('formats whole section .env bundles and detects aged passwords cleanly', () => {
+    const now = Date.parse('2026-12-29T00:00:00Z');
+    const oldItem = {
+      id: 'old-1',
+      version: 1,
+      type: 'LOGIN' as const,
+      title: 'Prod API',
+      category: 'Dev',
+      password: 'RotateMeSoon!99',
+      customFields: [
+        { id: 'f1', label: 'SESSION_SECRET', value: 'sec_abc', kind: 'SECRET' as const },
+      ],
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const freshItem = {
+      id: 'new-1',
+      version: 1,
+      type: 'LOGIN' as const,
+      title: 'Fresh Key',
+      category: 'Dev',
+      password: 'NewPassword!99',
+      updatedAt: '2026-12-20T00:00:00Z',
+    };
+
+    const sectionEnv = formatSectionItemsAsDotEnv([oldItem, freshItem]);
+    expect(sectionEnv).toContain('# Prod API');
+    expect(sectionEnv).toContain('SESSION_SECRET=sec_abc');
+    expect(sectionEnv).toContain('FRESH_KEY=NewPassword!99');
+
+    const aged = findAgedPasswords([oldItem, freshItem], 180, now);
+    expect(aged).toHaveLength(1);
+    expect(aged[0]?.item.id).toBe('old-1');
+    expect(aged[0]?.ageDays).toBeGreaterThanOrEqual(360);
   });
 });

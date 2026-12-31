@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, StatusBar, Text, View } from 'react-native';
+import { Alert, AppState, Linking, StatusBar, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown } from 'react-native-reanimated';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardAvoidingView, KeyboardProvider } from 'react-native-keyboard-controller';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { exportTransferBackup, importTransferBackupBundle } from './src/lib/backup-transfer';
+import { parseExternalPasswordExport } from './src/lib/external-import';
+import {
+  clearAndroidAutofillStore,
+  consumePendingAutofillSaves,
+  syncVaultToAndroidAutofill,
+} from './src/lib/autofill-bridge';
+import { applyAndroidFlagSecure } from './src/lib/privacy-screen';
+import { clearQuickCopyNotification } from './src/lib/quick-notify';
 import type {
   MobileVaultItem,
   MobileVaultItemType,
@@ -42,12 +50,16 @@ import { analyzeVaultHealth } from './src/lib/vault-health';
 import {
   DEFAULT_VAULT_SETTINGS,
   loadVaultSettings,
+  resetVaultSettings,
   saveVaultSettings,
   type VaultSettings,
 } from './src/lib/vault-settings';
 import { AnimatedBackdrop } from './src/components/AnimatedBackdrop';
 import { AnimatedWssLogo } from './src/components/AnimatedWssLogo';
+import { GeneratorPopupModal } from './src/components/GeneratorPopupModal';
 import { EASE_OUT } from './src/components/Motion';
+import { QrScannerModal } from './src/components/QrScannerModal';
+import { parseOtpAuthUri } from './src/lib/totp';
 import { TransferBackupModals } from './src/components/TransferBackupModals';
 import { VaultLoadingOverlay, VaultLoadingScreen } from './src/components/VaultLoadingScreen';
 import { triggerHaptic } from './src/components/VaultUI';
@@ -104,6 +116,7 @@ function VaultShell({
 }) {
   const { isDark, colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
+  const insets = useSafeAreaInsets();
   const [booting, setBooting] = useState(true);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [profile, setProfile] = useState<LocalVaultProfile | null>(null);
@@ -126,21 +139,88 @@ function VaultShell({
   const [sheetPreset, setSheetPreset] = useState<{
     type?: MobileVaultItemType;
     sectionId?: string;
+    title?: string;
+    secret?: string;
   }>({});
   const [showAddSheet, setShowAddSheet] = useState(false);
+  const [showAuthQrScanner, setShowAuthQrScanner] = useState(false);
   const [transferModal, setTransferModal] = useState<'export' | 'import' | null>(null);
+  const [scopedExport, setScopedExport] = useState<{
+    title: string;
+    items: MobileVaultItem[];
+    sections: VaultSection[];
+  } | null>(null);
+  const [genPopupState, setGenPopupState] = useState<{
+    visible: boolean;
+    initialCategory: 'DEV' | 'STANDARD';
+    onApply?: (secret: string, suggestedTitle?: string) => void;
+  }>({ visible: false, initialCategory: 'DEV' });
 
   const [biometricsAvailable, setBiometricsAvailable] = useState(false);
   const [biometricLabel, setBiometricLabel] = useState('Screen Lock');
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
   const [privacyShield, setPrivacyShield] = useState(false);
+  const [searchFocusToken, setSearchFocusToken] = useState(0);
 
   const backgroundAtRef = useRef<number | null>(null);
   const wentToBackgroundRef = useRef(false);
   const biometricAuthInProgressRef = useRef(false);
   const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCopyAtRef = useRef<number | null>(null);
+  const pendingShortcutRef = useRef<'search' | '2fa' | 'generator' | null>(null);
+  const openImportAfterSetupRef = useRef(false);
+
+  const applyShortcutRoute = useCallback((action: 'search' | '2fa' | 'generator') => {
+    if (action === '2fa') {
+      setActiveTab('AUTHENTICATOR');
+    } else if (action === 'generator') {
+      setActiveTab('GENERATOR');
+      setGenPopupState({ visible: true, initialCategory: 'DEV' });
+    } else {
+      setActiveTab('VAULT');
+      setSearchFocusToken((n) => n + 1);
+    }
+  }, []);
+
+  const handleShortcutUrl = useCallback(
+    (url: string | null) => {
+      if (!url) return;
+      const lower = url.toLowerCase();
+      let action: 'search' | '2fa' | 'generator' | null = null;
+      if (lower.includes('shortcut/2fa')) action = '2fa';
+      else if (lower.includes('shortcut/generator')) action = 'generator';
+      else if (lower.includes('shortcut/search')) action = 'search';
+      if (!action) return;
+
+      if (session) {
+        applyShortcutRoute(action);
+      } else {
+        pendingShortcutRef.current = action;
+      }
+    },
+    [applyShortcutRoute, session],
+  );
+
+  useEffect(() => {
+    Linking.getInitialURL()
+      .then((u) => handleShortcutUrl(u ?? null))
+      .catch(() => undefined);
+    const sub = Linking.addEventListener('url', ({ url }) => handleShortcutUrl(url));
+    return () => sub.remove();
+  }, [handleShortcutUrl]);
+
+  useEffect(() => {
+    if (!session || !pendingShortcutRef.current) return;
+    const action = pendingShortcutRef.current;
+    pendingShortcutRef.current = null;
+    applyShortcutRoute(action);
+  }, [applyShortcutRoute, session]);
 
   const refresh = useCallback(async (active: MobileVaultSession) => {
+    const pending = await consumePendingAutofillSaves();
+    if (pending.length > 0) {
+      await importMobileItems(active, pending);
+    }
     const [loadedItems, loadedSections] = await Promise.all([
       loadMobileItems(active),
       loadVaultSections(active),
@@ -162,8 +242,28 @@ function VaultShell({
       ),
     ])
       .then(async ([loadedSettings, loadedProfile, hasHw, isEnrolled, authTypes, secLevel]) => {
-        setSettings(loadedSettings);
-        setProfile(loadedProfile);
+        let effectiveSettings = loadedSettings;
+        let effectiveProfile = loadedProfile;
+
+        // Upgrade legacy v0.1.0 immediate-lock default once so copy-paste app switching stays unlocked cleanly
+        if (!loadedSettings.lockPolicyV2Migrated) {
+          effectiveSettings = {
+            ...loadedSettings,
+            autoLockSeconds:
+              loadedSettings.autoLockSeconds === 0 ? 120 : loadedSettings.autoLockSeconds,
+            lockPolicyV2Migrated: true,
+          };
+          await saveVaultSettings(effectiveSettings);
+          if (loadedProfile && loadedProfile.alwaysLock) {
+            effectiveProfile = await updateAppLockSettings({
+              lockMode: loadedProfile.lockMode,
+              alwaysLock: false,
+            }).catch(() => loadedProfile);
+          }
+        }
+
+        setSettings(effectiveSettings);
+        setProfile(effectiveProfile);
 
         const canUseDeviceAuth =
           (hasHw && isEnrolled) || secLevel !== LocalAuthentication.SecurityLevel.NONE;
@@ -171,7 +271,7 @@ function VaultShell({
         setBiometricLabel(resolveBiometricLabel(authTypes, secLevel));
 
         // Open directly if user chose No Lock
-        if (loadedProfile && loadedProfile.lockMode === 'NONE') {
+        if (effectiveProfile && effectiveProfile.lockMode === 'NONE') {
           const direct = await unlockDirectSession();
           setSession(direct);
           await refresh(direct);
@@ -187,6 +287,7 @@ function VaultShell({
   }, []);
 
   const lockVault = useCallback(async () => {
+    clearQuickCopyNotification();
     clearUnlockedMemoryCache();
     const refreshed = await loadLocalProfile();
     setProfile(refreshed);
@@ -198,12 +299,25 @@ function VaultShell({
     setEditingItem(null);
     setShowAddSheet(false);
     setTransferModal(null);
+    setScopedExport(null);
     setError(null);
     setActiveTab('VAULT');
   }, []);
 
   // Privacy Shield + Always Lock / Auto-Lock ONLY when truly backgrounding the app
   // (never when OS biometric prompt or system Share sheet fires transient inactive/active)
+  useEffect(() => {
+    applyAndroidFlagSecure(settings.flagSecureEnabled ?? true);
+  }, [settings.flagSecureEnabled]);
+
+  useEffect(() => {
+    if (!session || !profile) return;
+    syncVaultToAndroidAutofill(items, {
+      enabled: Boolean(settings.autofillEnabled),
+      requireAuth: profile.lockMode !== 'NONE',
+    }).catch(() => undefined);
+  }, [items, profile, session, settings.autofillEnabled]);
+
   useEffect(() => {
     if (!session || !profile || profile.lockMode === 'NONE') {
       setPrivacyShield(false);
@@ -228,16 +342,41 @@ function VaultShell({
         backgroundAtRef.current = null;
         if (!actuallyLeftApp) return;
 
-        if (profile.alwaysLock) {
+        if (settings.autoLockSeconds === -1) {
+          consumePendingAutofillSaves()
+            .then(async (pending) => {
+              if (pending.length > 0) {
+                await importMobileItems(session, pending);
+                setItems(await loadMobileItems(session));
+              }
+            })
+            .catch(() => undefined);
+          return;
+        }
+        if (profile.alwaysLock || settings.autoLockSeconds === 0) {
           lockVault().catch(() => undefined);
           return;
         }
-        if (settings.autoLockSeconds !== -1 && start !== null) {
+        if (start !== null) {
           const elapsedSec = (Date.now() - start) / 1000;
-          if (elapsedSec >= settings.autoLockSeconds) {
+          const copiedRecently =
+            lastCopyAtRef.current !== null && Date.now() - lastCopyAtRef.current < 120_000;
+          const threshold = copiedRecently
+            ? Math.max(settings.autoLockSeconds, 120)
+            : settings.autoLockSeconds;
+          if (elapsedSec >= threshold) {
             lockVault().catch(() => undefined);
+            return;
           }
         }
+        consumePendingAutofillSaves()
+          .then(async (pending) => {
+            if (pending.length > 0) {
+              await importMobileItems(session, pending);
+              setItems(await loadMobileItems(session));
+            }
+          })
+          .catch(() => undefined);
       }
     });
     return () => sub.remove();
@@ -297,7 +436,12 @@ function VaultShell({
       setAppPassword('');
       triggerHaptic('success');
       await refresh(nextSession);
+      if (openImportAfterSetupRef.current) {
+        openImportAfterSetupRef.current = false;
+        setTransferModal('import');
+      }
     } catch (err) {
+      openImportAfterSetupRef.current = false;
       setError(err instanceof Error ? err.message : 'Could not initialize ZeroKeep.');
     } finally {
       setLoading(false);
@@ -349,6 +493,15 @@ function VaultShell({
     }
   }
 
+  async function verifySensitiveAction(reason: string): Promise<boolean> {
+    if (!profile || profile.lockMode === 'NONE') return true;
+    if (biometricsAvailable && (profile.lockMode === 'DEVICE' || profile.biometricsEnabled)) {
+      const res = await runBiometricPrompt(reason);
+      return res.success;
+    }
+    return true;
+  }
+
   async function copySecret(label: string, val?: string) {
     if (!val) return;
     if (clipboardTimerRef.current) {
@@ -356,7 +509,14 @@ function VaultShell({
       clipboardTimerRef.current = null;
     }
 
-    await Clipboard.setStringAsync(val);
+    try {
+      await Clipboard.setStringAsync(val);
+    } catch {
+      Alert.alert('Copy Failed', `Unable to copy ${label} to your clipboard.`);
+      return;
+    }
+
+    lastCopyAtRef.current = Date.now();
     triggerHaptic('success');
     if (settings.clipboardClearEnabled) {
       setCopiedMsg(`${label} copied • auto-clears in 30s`);
@@ -415,6 +575,10 @@ function VaultShell({
           error={error}
           onClearError={() => setError(null)}
           onCompleteSetup={handleCompleteOnboarding}
+          onRestoreBackup={() => {
+            openImportAfterSetupRef.current = true;
+            handleCompleteOnboarding();
+          }}
         />
         <VaultLoadingOverlay visible={Boolean(busyMessage)} message={busyMessage ?? ''} />
       </View>
@@ -452,17 +616,6 @@ function VaultShell({
           variant={settings.backgroundTheme}
           scrimOpacity={activeTab === 'VAULT' || activeTab === 'SETTINGS' ? 0.24 : 0.20}
         />
-
-        {copiedMsg && (
-          <Animated.View
-            entering={FadeInDown.duration(220).easing(EASE_OUT)}
-            exiting={FadeOutDown.duration(160).easing(EASE_OUT)}
-            style={styles.toastBanner}
-          >
-            <Ionicons name="checkmark-circle" size={16} color={colors.success} />
-            <Text style={styles.toastText}>{copiedMsg}</Text>
-          </Animated.View>
-        )}
 
         <KeyboardAvoidingView
           behavior="padding"
@@ -506,6 +659,15 @@ function VaultShell({
                 await refresh(session);
               }}
               onLockNow={() => lockVault().catch(() => undefined)}
+              onExportSection={(sec, scopedItems, scopedSections) => {
+                setScopedExport({
+                  title: sec.name,
+                  items: scopedItems,
+                  sections: scopedSections,
+                });
+                setTransferModal('export');
+              }}
+              searchFocusToken={searchFocusToken}
             />
           )}
 
@@ -519,13 +681,36 @@ function VaultShell({
                 setSheetPreset({ type: 'AUTHENTICATOR', sectionId: undefined });
                 setShowAddSheet(true);
               }}
+              onScanQr={() => setShowAuthQrScanner(true)}
             />
           )}
 
-          {activeTab === 'GENERATOR' && <GeneratorScreen onCopy={copySecret} />}
+          {activeTab === 'GENERATOR' && (
+            <GeneratorScreen
+              onCopy={copySecret}
+              developerSecretsEnabled={settings.developerSecretsEnabled}
+              onOpenGeneratorPopup={(initialCategory = 'DEV') =>
+                setGenPopupState({ visible: true, initialCategory })
+              }
+              onSaveToVault={(title, secret) => {
+                setEditingItem(null);
+                setSheetPreset({ type: 'LOGIN', title, secret });
+                setShowAddSheet(true);
+              }}
+            />
+          )}
 
           {activeTab === 'SECURITY' && (
-            <SecurityScreen items={items} onInspectItem={setSelectedItem} />
+            <SecurityScreen
+              items={items}
+              onInspectItem={setSelectedItem}
+              onFixItem={(item) => {
+                setSelectedItem(null);
+                setEditingItem(item);
+                setSheetPreset({});
+                setShowAddSheet(true);
+              }}
+            />
           )}
 
           {activeTab === 'SETTINGS' && (
@@ -558,13 +743,21 @@ function VaultShell({
                   setBusyMessage(null);
                 }
               }}
+              onOpenGeneratorPopup={(initialCategory = 'DEV') =>
+                setGenPopupState({ visible: true, initialCategory })
+              }
+              onVerifySensitiveAction={verifySensitiveAction}
               onOpenExport={() => setTransferModal('export')}
               onOpenImport={() => setTransferModal('import')}
               onLockVault={() => lockVault().catch(() => undefined)}
               onResetAllData={async () => {
                 setBusyMessage('Wiping encrypted vault...');
                 try {
+                  clearQuickCopyNotification();
+                  await clearAndroidAutofillStore();
                   await clearAllVaultData();
+                  const freshSettings = await resetVaultSettings();
+                  setSettings(freshSettings);
                   setDisplayName('');
                   setAppPassword('');
                   setLockMode('NONE');
@@ -574,6 +767,8 @@ function VaultShell({
                   setSections([]);
                   setPinned(null);
                   setSelectedItem(null);
+                  setScopedExport(null);
+                  setTransferModal(null);
                   setActiveTab('VAULT');
                 } finally {
                   setBusyMessage(null);
@@ -605,8 +800,8 @@ function VaultShell({
           }}
           onDelete={async (id) => {
             await deleteMobileItem(id);
+            setItems((prev) => prev.filter((it) => it.id !== id));
             if (pinned?.id === id) setPinned(null);
-            await refresh(session);
           }}
         />
 
@@ -615,12 +810,18 @@ function VaultShell({
           editingItem={editingItem}
           presetType={sheetPreset.type}
           presetSectionId={sheetPreset.sectionId}
+          presetTitle={sheetPreset.title}
+          presetSecret={sheetPreset.secret}
+          developerSecretsEnabled={settings.developerSecretsEnabled}
           sections={sections}
           onClose={() => {
             setShowAddSheet(false);
             setEditingItem(null);
             setSheetPreset({});
           }}
+          onOpenGeneratorPopup={(onApply) =>
+            setGenPopupState({ visible: true, initialCategory: 'DEV', onApply })
+          }
           onSave={async (draft, editingId) => {
             if (editingId) {
               await updateMobileItem(session, editingId, draft);
@@ -631,11 +832,38 @@ function VaultShell({
           }}
         />
 
+        <GeneratorPopupModal
+          visible={genPopupState.visible}
+          initialCategory={genPopupState.initialCategory}
+          onClose={() => setGenPopupState((prev) => ({ ...prev, visible: false, onApply: undefined }))}
+          onCopy={copySecret}
+          onUseSecret={genPopupState.onApply}
+          onSaveToVault={
+            genPopupState.onApply
+              ? undefined
+              : (title, secret) => {
+                  setEditingItem(null);
+                  setSheetPreset({ type: 'LOGIN', title, secret });
+                  setShowAddSheet(true);
+                }
+          }
+        />
+
         <TransferBackupModals
           mode={transferModal}
-          itemCount={items.length}
-          onClose={() => setTransferModal(null)}
-          onGenerateExport={(pass) => exportTransferBackup(items, pass, sections)}
+          itemCount={scopedExport ? scopedExport.items.length : items.length}
+          exportTitle={scopedExport?.title}
+          onClose={() => {
+            setTransferModal(null);
+            setScopedExport(null);
+          }}
+          onGenerateExport={(pass) =>
+            exportTransferBackup(
+              scopedExport ? scopedExport.items : items,
+              pass,
+              scopedExport ? scopedExport.sections : sections,
+            )
+          }
           onImportBackup={async (rawJson, pass) => {
             const restored = await importTransferBackupBundle(rawJson, pass);
             await importVaultSections(session, restored.sections);
@@ -643,9 +871,61 @@ function VaultShell({
             await refresh(session);
             return result;
           }}
+          onImportExternal={async (rawText, sectionName) => {
+            const parsed = parseExternalPasswordExport(rawText);
+            let targetSectionId: string | undefined;
+            if (sectionName) {
+              const existing = sections.find(
+                (s) => !s.parentId && s.name.toLowerCase() === sectionName.toLowerCase(),
+              );
+              if (existing) {
+                targetSectionId = existing.id;
+              } else {
+                const created = await saveVaultSection(session, { name: sectionName });
+                targetSectionId = created.id;
+              }
+            }
+            const taggedItems = targetSectionId
+              ? parsed.items.map((it) => ({ ...it, sectionId: targetSectionId }))
+              : parsed.items;
+            const res = await importMobileItems(session, taggedItems);
+            await refresh(session);
+            return { ...res, formatLabel: parsed.formatLabel };
+          }}
+        />
+
+        <QrScannerModal
+          visible={showAuthQrScanner}
+          onClose={() => setShowAuthQrScanner(false)}
+          onScanned={(raw) => {
+            const parsed = parseOtpAuthUri(raw);
+            setEditingItem(null);
+            setSheetPreset({
+              type: 'AUTHENTICATOR',
+              title: parsed.issuer
+                ? parsed.accountName
+                  ? `${parsed.issuer} (${parsed.accountName})`
+                  : parsed.issuer
+                : parsed.accountName || '2FA Authenticator',
+              secret: parsed.secret || raw.trim(),
+            });
+            setShowAddSheet(true);
+          }}
         />
 
         <VaultLoadingOverlay visible={Boolean(busyMessage)} message={busyMessage ?? ''} />
+
+      {copiedMsg && (
+        <Animated.View
+          pointerEvents="none"
+          entering={FadeInDown.duration(220).easing(EASE_OUT)}
+          exiting={FadeOutDown.duration(160).easing(EASE_OUT)}
+          style={[styles.toastBanner, { top: Math.max(insets.top + 10, 46) }]}
+        >
+          <Ionicons name="checkmark-circle" size={16} color={colors.success} />
+          <Text style={styles.toastText}>{copiedMsg}</Text>
+        </Animated.View>
+      )}
 
       {privacyShield && (
         <View style={styles.privacyShield}>
@@ -681,7 +961,7 @@ const createStyles = (c: WssColorPalette) => ({
     position: 'absolute' as const,
     top: 46,
     alignSelf: 'center' as const,
-    zIndex: 180,
+    zIndex: 240,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 7,
@@ -691,7 +971,7 @@ const createStyles = (c: WssColorPalette) => ({
     borderRadius: WSS_RADIUS.pill,
     paddingHorizontal: 14,
     paddingVertical: 8,
-    elevation: 8,
+    elevation: 24,
   },
   toastText: {
     color: c.textSoft,

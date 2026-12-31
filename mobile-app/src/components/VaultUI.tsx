@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -311,6 +311,7 @@ interface VaultTextFieldProps {
   value: string;
   onChangeText: (text: string) => void;
   placeholder: string;
+  focusToken?: number;
   icon?: keyof typeof Ionicons.glyphMap;
   secureTextEntry?: boolean;
   keyboardType?: KeyboardTypeOptions;
@@ -331,6 +332,7 @@ export function VaultTextField({
   value,
   onChangeText,
   placeholder,
+  focusToken = 0,
   icon,
   secureTextEntry = false,
   keyboardType,
@@ -345,6 +347,15 @@ export function VaultTextField({
   const styles = useThemedStyles(createStyles);
   const [focused, setFocused] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const innerInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+
+  useEffect(() => {
+    if (focusToken <= 0) return;
+    const t = setTimeout(() => {
+      innerInputRef.current?.focus();
+    }, 180);
+    return () => clearTimeout(t);
+  }, [focusToken]);
 
   return (
     <View style={styles.fieldGroup}>
@@ -365,6 +376,7 @@ export function VaultTextField({
           />
         )}
         <TextInput
+          ref={innerInputRef}
           style={[styles.fieldInput, multiline && { minHeight: 72, textAlignVertical: 'top' }]}
           value={value}
           onChangeText={onChangeText}

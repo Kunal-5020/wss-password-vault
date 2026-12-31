@@ -54,6 +54,7 @@ interface AuthScreenProps {
   error: string | null;
   onClearError: () => void;
   onCompleteSetup: () => void;
+  onRestoreBackup?: () => void;
 }
 
 export function AuthScreen({
@@ -72,6 +73,7 @@ export function AuthScreen({
   error,
   onClearError,
   onCompleteSetup,
+  onRestoreBackup,
 }: AuthScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
@@ -551,6 +553,24 @@ export function AuthScreen({
                   loading={loading}
                   onPress={handleEnterVault}
                 />
+
+                {onRestoreBackup && (
+                  <SecondaryButton
+                    icon="cloud-download-outline"
+                    label="Already have a backup? Restore here"
+                    disabled={loading}
+                    onPress={() => {
+                      if (lockMode === 'PASSWORD' && appPassword.trim().length < 4) {
+                        setLocalError(
+                          'Set a 4+ char App Password above (or pick No Lock / Phone Lock) before restoring.',
+                        );
+                        return;
+                      }
+                      setLocalError(null);
+                      onRestoreBackup();
+                    }}
+                  />
+                )}
 
                 <SecondaryButton
                   compact

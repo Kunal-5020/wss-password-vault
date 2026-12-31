@@ -1,4 +1,4 @@
-import { getSecureRandomBytes, sha1Hex, type MobileVaultItem } from './mobile-vault-crypto';
+import { getSecureRandomBytes, sha1Hex, toBase64, type MobileVaultItem } from './mobile-vault-crypto';
 
 export interface PasswordOptions {
   length: number;
@@ -80,6 +80,156 @@ export function generatePassphrase(wordCount = 5, separator = '-'): string {
     chosen.push(word.charAt(0).toUpperCase() + word.slice(1));
   }
   return chosen.join(separator);
+}
+
+export type DevSecretFormat = 'BASE64URL' | 'HEX' | 'ALPHANUMERIC' | 'URL_SAFE' | 'UUID';
+
+export type DevSecretPresetId =
+  | 'SESSION_SECRET'
+  | 'JWT_KEY'
+  | 'API_KEY'
+  | 'ENCRYPTION_KEY'
+  | 'WEBHOOK_SECRET'
+  | 'DB_PASSWORD'
+  | 'OAUTH_CLIENT'
+  | 'UUID_V4';
+
+export interface DevSecretPreset {
+  id: DevSecretPresetId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  envName: string;
+  defaultFormat: DevSecretFormat;
+  defaultBytes: number;
+  defaultPrefix?: string;
+}
+
+export const DEV_SECRET_PRESETS: DevSecretPreset[] = [
+  {
+    id: 'SESSION_SECRET',
+    label: 'App / Agency Session Secret',
+    shortLabel: 'Session Secret',
+    description: 'High-entropy secret for NextAuth, Express, Fastify, or agency session cookies.',
+    envName: 'SESSION_SECRET',
+    defaultFormat: 'BASE64URL',
+    defaultBytes: 32,
+  },
+  {
+    id: 'JWT_KEY',
+    label: 'JWT / HMAC Signing Key',
+    shortLabel: 'JWT Key',
+    description: 'Cryptographic HS256 / HS512 token signing secret for backend auth.',
+    envName: 'JWT_SECRET',
+    defaultFormat: 'HEX',
+    defaultBytes: 32,
+  },
+  {
+    id: 'API_KEY',
+    label: 'API Key / Bearer Token',
+    shortLabel: 'API Key',
+    description: 'Prefixed secret token safe for HTTP Authorization headers and SDKs.',
+    envName: 'API_KEY',
+    defaultFormat: 'ALPHANUMERIC',
+    defaultBytes: 32,
+    defaultPrefix: 'sk_live_',
+  },
+  {
+    id: 'ENCRYPTION_KEY',
+    label: 'AES-256 Encryption Key',
+    shortLabel: 'AES-256 Key',
+    description: 'Exact 256-bit symmetric key for encrypting app payloads & storage.',
+    envName: 'ENCRYPTION_KEY',
+    defaultFormat: 'HEX',
+    defaultBytes: 32,
+  },
+  {
+    id: 'WEBHOOK_SECRET',
+    label: 'Webhook Signing Secret',
+    shortLabel: 'Webhook',
+    description: 'Verify incoming webhook HMAC signatures cleanly without encoding issues.',
+    envName: 'WEBHOOK_SECRET',
+    defaultFormat: 'BASE64URL',
+    defaultBytes: 32,
+    defaultPrefix: 'whsec_',
+  },
+  {
+    id: 'DB_PASSWORD',
+    label: 'Database / URI-Safe Password',
+    shortLabel: 'DB Password',
+    description: 'Zero @ : / ? # chars so Postgres, MongoDB & Redis connection URLs never break.',
+    envName: 'DATABASE_PASSWORD',
+    defaultFormat: 'ALPHANUMERIC',
+    defaultBytes: 24,
+  },
+  {
+    id: 'OAUTH_CLIENT',
+    label: 'OAuth / App Client Secret',
+    shortLabel: 'OAuth Secret',
+    description: 'URL-safe high-entropy secret for OAuth apps, Firebase & custom SaaS clients.',
+    envName: 'CLIENT_SECRET',
+    defaultFormat: 'URL_SAFE',
+    defaultBytes: 32,
+  },
+  {
+    id: 'UUID_V4',
+    label: 'UUID v4 / Tenant ID',
+    shortLabel: 'UUID v4',
+    description: 'RFC 4122 random identifier for client IDs, projects, and webhooks.',
+    envName: 'APP_ID',
+    defaultFormat: 'UUID',
+    defaultBytes: 16,
+  },
+];
+
+export function generateUuidV4(): string {
+  const bytes = getSecureRandomBytes(16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export interface DevSecretOptions {
+  format: DevSecretFormat;
+  bytes?: number;
+  prefix?: string;
+}
+
+/**
+ * Generates CSPRNG developer/application secrets in exact cryptographic formats
+ * (Hex, Base64URL, URL-safe, Alphanumeric, UUID v4) completely offline.
+ */
+export function generateDevSecret(opts: DevSecretOptions): string {
+  const prefix = opts.prefix ?? '';
+  if (opts.format === 'UUID') {
+    return `${prefix}${generateUuidV4()}`;
+  }
+
+  const byteCount = Math.max(12, Math.min(128, Math.round(opts.bytes ?? 32)));
+  const rand = getSecureRandomBytes(byteCount);
+
+  if (opts.format === 'HEX') {
+    const hex = Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${prefix}${hex}`;
+  }
+
+  if (opts.format === 'BASE64URL') {
+    const b64u = toBase64(rand).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return `${prefix}${b64u}`;
+  }
+
+  const alphabet =
+    opts.format === 'URL_SAFE'
+      ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~'
+      : 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const charCount = byteCount;
+  const charRand = getSecureRandomBytes(charCount);
+  let out = '';
+  for (let i = 0; i < charCount; i++) {
+    out += alphabet[charRand[i]! % alphabet.length]!;
+  }
+  return `${prefix}${out}`;
 }
 
 export function isWeakSecret(secret: string): boolean {
@@ -187,4 +337,37 @@ export async function checkPasswordBreaches(
   }
 
   return breached;
+}
+
+export interface AgedSecretEntry {
+  item: MobileVaultItem;
+  ageDays: number;
+}
+
+/**
+ * Identifies login/wallet secrets whose latest rotation timestamp is older than `maxAgeDays`.
+ */
+export function findAgedPasswords(
+  items: MobileVaultItem[],
+  maxAgeDays = 180,
+  nowMs = Date.now(),
+): AgedSecretEntry[] {
+  const dayMs = 86_400_000;
+  const aged: AgedSecretEntry[] = [];
+
+  for (const item of items) {
+    if (!item.password && !item.seedPhrase && !item.privateKey) continue;
+    const latestIso =
+      item.history && item.history.length > 0
+        ? item.history[item.history.length - 1]!.updatedAt
+        : item.updatedAt;
+    const parsedMs = Date.parse(latestIso);
+    if (!Number.isFinite(parsedMs)) continue;
+    const ageDays = Math.floor((nowMs - parsedMs) / dayMs);
+    if (ageDays >= maxAgeDays) {
+      aged.push({ item, ageDays });
+    }
+  }
+
+  return aged.sort((a, b) => b.ageDays - a.ageDays);
 }

@@ -103,6 +103,7 @@ export function SecretCard({
     <View style={[styles.card, selected && styles.cardSelected]}>
       <PressableScale
         containerStyle={{ flex: 1 }}
+        hitSlop={0}
         style={styles.cardBodyTap}
         accessibilityLabel={selectionMode ? `Select ${item.title}` : `Open ${item.title}`}
         onPress={() => {

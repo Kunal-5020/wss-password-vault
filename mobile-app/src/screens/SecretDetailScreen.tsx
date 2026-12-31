@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   BackHandler,
@@ -24,7 +24,9 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { openExternalUrl } from '../lib/app-info';
 import type { MobileVaultItem, VaultSection } from '../lib/mobile-vault-crypto';
+import { formatFieldsAsDotEnv } from '../lib/env-bundle';
 import { generateTotpCode } from '../lib/totp';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { EASE_OUT, projectVelocity, rubberbandClamp } from '../components/Motion';
@@ -69,6 +71,7 @@ export function SecretDetailScreen({
   const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
   const [deleting, setDeleting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const confirmOpenRef = useRef(false);
 
   const translateX = useSharedValue(screenWidth);
   const contextX = useSharedValue(0);
@@ -83,6 +86,7 @@ export function SecretDetailScreen({
     setCvvRevealed(false);
     setRevealedFields({});
     setDeleting(false);
+    confirmOpenRef.current = false;
     if (!item) return;
 
     cancelAnimation(translateX);
@@ -100,6 +104,18 @@ export function SecretDetailScreen({
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [item, rawTotpSecret, reduced, screenWidth, translateX]);
+
+  // Auto-hide revealed secrets after 20s if screen is left unattended
+  useEffect(() => {
+    const anyRevealed = revealed || cvvRevealed || Object.values(revealedFields).some(Boolean);
+    if (!anyRevealed) return;
+    const timer = setTimeout(() => {
+      setRevealed(false);
+      setCvvRevealed(false);
+      setRevealedFields({});
+    }, 20_000);
+    return () => clearTimeout(timer);
+  }, [cvvRevealed, revealed, revealedFields]);
 
   function dismissSmooth() {
     if (reduced) {
@@ -183,55 +199,81 @@ export function SecretDetailScreen({
   const totp = rawTotpSecret ? generateTotpCode(rawTotpSecret, nowMs) : null;
   const sectionPath = getSectionPathLabel(item.sectionId, sections);
 
+  async function executeDelete(targetId: string) {
+    setDeleting(true);
+    try {
+      await onDelete(targetId);
+      dismissSmooth();
+    } catch (err) {
+      Alert.alert(
+        'Delete Failed',
+        err instanceof Error ? err.message : 'Unable to delete this entry right now.',
+      );
+      setDeleting(false);
+    }
+  }
+
   function confirmDelete() {
-    if (!item || deleting) return;
-    Alert.alert('Delete Secret', `Permanently delete "${item.title}"?`, [
-      { text: 'Cancel', style: 'cancel' },
+    if (!item || deleting || confirmOpenRef.current) return;
+    confirmOpenRef.current = true;
+    const targetId = item.id;
+    Alert.alert(
+      'Delete Secret',
+      `Permanently delete "${item.title}"?`,
+      [
+        {
+          text: 'Cancel',
+          style: 'cancel',
+          onPress: () => {
+            confirmOpenRef.current = false;
+          },
+        },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            confirmOpenRef.current = false;
+            void executeDelete(targetId);
+          },
+        },
+      ],
       {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          setDeleting(true);
-          try {
-            await onDelete(item.id);
-            dismissSmooth();
-          } finally {
-            setDeleting(false);
-          }
+        cancelable: true,
+        onDismiss: () => {
+          confirmOpenRef.current = false;
         },
       },
-    ]);
+    );
   }
 
   return (
     <View style={styles.overlayRoot}>
       <Animated.View style={[styles.scrim, scrimStyle]} pointerEvents="none" />
-      <GestureDetector gesture={swipeBackGesture}>
-        <Animated.View style={[styles.panel, panelStyle]}>
-          <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-            <View style={styles.topBar}>
-              <IconButton
-                icon="chevron-back"
-                size={20}
-                color={colors.textSoft}
-                accessibilityLabel="Back to vault"
-                onPress={dismissSmooth}
-              />
-              <Text style={styles.topTitle}>Entry Details</Text>
-              <IconButton
-                icon="create-outline"
-                size={20}
-                color={colors.primaryBright}
-                accessibilityLabel="Edit secret"
-                onPress={() => onEdit(item)}
-              />
-            </View>
+      <Animated.View style={[styles.panel, panelStyle]}>
+        <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+          <View style={styles.topBar}>
+            <IconButton
+              icon="chevron-back"
+              size={20}
+              color={colors.textSoft}
+              accessibilityLabel="Back to vault"
+              onPress={dismissSmooth}
+            />
+            <Text style={styles.topTitle}>Entry Details</Text>
+            <IconButton
+              icon="create-outline"
+              size={20}
+              color={colors.primaryBright}
+              accessibilityLabel="Edit secret"
+              onPress={() => onEdit(item)}
+            />
+          </View>
 
-            <ScrollView
-              contentContainerStyle={styles.scroll}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-            >
+          <ScrollView
+            contentContainerStyle={styles.scroll}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
               <View style={styles.heroBox}>
                 <View style={[styles.heroIcon, { borderColor: `${meta.tint}55` }]}>
                   <Ionicons name={meta.icon} size={30} color={meta.tint} />
@@ -274,6 +316,39 @@ export function SecretDetailScreen({
                       variant="elevated"
                       accessibilityLabel="Copy identity value"
                       onPress={() => onCopy(meta.label, identityValue)}
+                      style={styles.smallIconBtn}
+                    />
+                  </View>
+                </View>
+              )}
+
+              {item.websiteUrl && (
+                <View style={styles.fieldCard}>
+                  <Text style={styles.fieldLabel}>WEBSITE / APP LINK</Text>
+                  <View style={styles.fieldRow}>
+                    <Text style={[styles.fieldVal, { color: '#38BDF8' }]} selectable numberOfLines={2}>
+                      {item.websiteUrl}
+                    </Text>
+                    <IconButton
+                      icon="copy-outline"
+                      size={16}
+                      color={colors.primaryBright}
+                      variant="elevated"
+                      accessibilityLabel="Copy website link"
+                      onPress={() => onCopy('Link', item.websiteUrl)}
+                      style={styles.smallIconBtn}
+                    />
+                    <IconButton
+                      icon="open-outline"
+                      size={16}
+                      color={colors.textSoft}
+                      variant="elevated"
+                      accessibilityLabel="Open website link"
+                      onPress={() => {
+                        const raw = item.websiteUrl!.trim();
+                        const href = /^https?:\/\//i.test(raw) || raw.includes('://') ? raw : `https://${raw}`;
+                        openExternalUrl(href, item.title);
+                      }}
                       style={styles.smallIconBtn}
                     />
                   </View>
@@ -377,7 +452,20 @@ export function SecretDetailScreen({
 
               {item.customFields && item.customFields.length > 0 && (
                 <View style={styles.fieldCard}>
-                  <Text style={styles.fieldLabel}>LINKED DETAILS ({item.customFields.length})</Text>
+                  <View style={styles.linkedHeaderRow}>
+                    <Text style={styles.fieldLabel}>
+                      LINKED DETAILS ({item.customFields.length})
+                    </Text>
+                    <SecondaryButton
+                      compact
+                      icon="document-text-outline"
+                      label="Copy .env"
+                      onPress={() => {
+                        const envBlock = formatFieldsAsDotEnv(item.customFields ?? []);
+                        if (envBlock) onCopy(`${item.title} .env`, envBlock);
+                      }}
+                    />
+                  </View>
                   {item.customFields.map((field) => {
                     const isSensitive =
                       field.kind === 'SECRET' || field.kind === 'PIN' || field.kind === 'CARD';
@@ -489,17 +577,26 @@ export function SecretDetailScreen({
               )}
 
               <SecondaryButton
+                icon="create-outline"
+                label="Edit Entry Details"
+                onPress={() => onEdit(item)}
+                style={{ marginTop: 4 }}
+              />
+
+              <SecondaryButton
                 variant="danger"
                 icon="trash-outline"
                 label="Delete Entry"
                 loading={deleting}
+                disabled={deleting}
                 onPress={confirmDelete}
-                style={{ marginTop: 4 }}
               />
             </ScrollView>
           </SafeAreaView>
+          <GestureDetector gesture={swipeBackGesture}>
+            <View style={styles.edgeSwipeZone} />
+          </GestureDetector>
         </Animated.View>
-      </GestureDetector>
     </View>
   );
 }
@@ -524,6 +621,14 @@ const createStyles = (c: WssColorPalette) => ({
   panel: {
     flex: 1,
     backgroundColor: c.bg,
+  },
+  edgeSwipeZone: {
+    position: 'absolute' as const,
+    left: 0,
+    top: 72,
+    bottom: 0,
+    width: 24,
+    zIndex: 30,
   },
   container: {
     flex: 1,
@@ -636,6 +741,12 @@ const createStyles = (c: WssColorPalette) => ({
   smallIconBtn: {
     width: 36,
     height: 36,
+  },
+  linkedHeaderRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'space-between' as const,
+    gap: 8,
   },
   customFieldRow: {
     flexDirection: 'row' as const,

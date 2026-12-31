@@ -18,6 +18,7 @@ interface AuthenticatorScreenProps {
   onCopy: (label: string, val?: string) => void;
   onSelectItem: (item: MobileVaultItem) => void;
   onAddAuthenticator: () => void;
+  onScanQr?: () => void;
 }
 
 /**
@@ -29,6 +30,7 @@ export function AuthenticatorScreen({
   onCopy,
   onSelectItem,
   onAddAuthenticator,
+  onScanQr,
 }: AuthenticatorScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
@@ -70,6 +72,16 @@ export function AuthenticatorScreen({
               Offline 6-digit 2FA verification codes • Refreshes every 30s
             </Text>
           </View>
+          {onScanQr && (
+            <IconButton
+              icon="qr-code-outline"
+              size={18}
+              color="#22D3EE"
+              variant="primaryMuted"
+              accessibilityLabel="Scan 2FA QR code"
+              onPress={onScanQr}
+            />
+          )}
           <View style={styles.countPill}>
             <Ionicons name="timer-outline" size={13} color="#22D3EE" />
             <Text style={styles.countText}>{totpItems.length}</Text>

@@ -3,20 +3,35 @@ import { ScrollView, Text, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import type { MobileVaultItem } from '../lib/mobile-vault-crypto';
-import { analyzeVaultHealth } from '../lib/vault-health';
+import { analyzeVaultHealth, findAgedPasswords } from '../lib/vault-health';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { EASE_OUT, PressableScale } from '../components/Motion';
-import { triggerHaptic } from '../components/VaultUI';
+import { SecondaryButton, triggerHaptic } from '../components/VaultUI';
 
 interface SecurityScreenProps {
   items: MobileVaultItem[];
   onInspectItem: (item: MobileVaultItem) => void;
+  onFixItem?: (item: MobileVaultItem) => void;
 }
 
-export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
+export function SecurityScreen({ items, onInspectItem, onFixItem }: SecurityScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
   const report = useMemo(() => analyzeVaultHealth(items), [items]);
+  const agedEntries = useMemo(() => findAgedPasswords(items, 180), [items]);
+  const commonIds = useMemo(
+    () => new Set(report.commonItems.map((it) => it.id)),
+    [report.commonItems],
+  );
+  const weakOnlyItems = useMemo(
+    () => report.weakItems.filter((it) => !commonIds.has(it.id)),
+    [commonIds, report.weakItems],
+  );
+  const coverage = useMemo(() => {
+    const counts = { LOGIN: 0, AUTHENTICATOR: 0, CARD: 0, WALLET: 0, NOTE: 0 };
+    for (const it of items) counts[it.type] += 1;
+    return counts;
+  }, [items]);
 
   const scoreColor =
     report.score >= 85
@@ -67,6 +82,23 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
         </Text>
       </View>
 
+      {items.length > 0 && (
+        <View style={styles.coverageRow}>
+          {[
+            { label: 'Logins', val: coverage.LOGIN },
+            { label: '2FA', val: coverage.AUTHENTICATOR },
+            { label: 'Cards', val: coverage.CARD },
+            { label: 'Wallets', val: coverage.WALLET },
+            { label: 'Notes', val: coverage.NOTE },
+          ].map((c) => (
+            <View key={c.label} style={styles.coveragePill}>
+              <Text style={styles.coverageVal}>{c.val}</Text>
+              <Text style={styles.coverageLbl}>{c.label}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+
       {report.totalChecked === 0 && (
         <Animated.View
           entering={FadeInDown.delay(60).duration(240).easing(EASE_OUT)}
@@ -86,52 +118,64 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
             COMMON / COMPROMISED PASSWORDS ({report.commonItems.length})
           </Text>
           {report.commonItems.map((item) => (
-            <PressableScale
-              key={`common-${item.id}`}
-              style={styles.issueRow}
-              accessibilityLabel={`Inspect ${item.title}`}
-              onPress={() => {
-                triggerHaptic('light');
-                onInspectItem(item);
-              }}
-            >
-              <View style={[styles.issueBadge, { backgroundColor: colors.dangerMuted }]}>
-                <Ionicons name="warning-outline" size={18} color={colors.dangerText} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.issueTitle}>{item.title}</Text>
-                <Text style={styles.issueHint}>
-                  Found in offline dictionary — replace with a generated password
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
-            </PressableScale>
+            <View key={`common-${item.id}`} style={styles.issueRow}>
+              <PressableScale
+                containerStyle={{ flex: 1 }}
+                style={styles.issueTapArea}
+                accessibilityLabel={`Inspect ${item.title}`}
+                onPress={() => {
+                  triggerHaptic('light');
+                  onInspectItem(item);
+                }}
+              >
+                <View style={[styles.issueBadge, { backgroundColor: colors.dangerMuted }]}>
+                  <Ionicons name="warning-outline" size={18} color={colors.dangerText} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.issueTitle}>{item.title}</Text>
+                  <Text style={styles.issueHint}>
+                    Found in offline dictionary — replace with a generated password
+                  </Text>
+                </View>
+              </PressableScale>
+              {onFixItem ? (
+                <SecondaryButton compact label="Fix" onPress={() => onFixItem(item)} />
+              ) : (
+                <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
+              )}
+            </View>
           ))}
         </View>
       )}
 
-      {report.weakItems.length > 0 && (
+      {weakOnlyItems.length > 0 && (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>WEAK PASSWORDS ({report.weakItems.length})</Text>
-          {report.weakItems.map((item) => (
-            <PressableScale
-              key={`weak-${item.id}`}
-              style={styles.issueRow}
-              accessibilityLabel={`Inspect ${item.title}`}
-              onPress={() => {
-                triggerHaptic('light');
-                onInspectItem(item);
-              }}
-            >
-              <View style={[styles.issueBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)' }]}>
-                <Ionicons name="shield-outline" size={18} color={colors.warning} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.issueTitle}>{item.title}</Text>
-                <Text style={styles.issueHint}>Short or low-character complexity</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
-            </PressableScale>
+          <Text style={styles.sectionTitle}>WEAK PASSWORDS ({weakOnlyItems.length})</Text>
+          {weakOnlyItems.map((item) => (
+            <View key={`weak-${item.id}`} style={styles.issueRow}>
+              <PressableScale
+                containerStyle={{ flex: 1 }}
+                style={styles.issueTapArea}
+                accessibilityLabel={`Inspect ${item.title}`}
+                onPress={() => {
+                  triggerHaptic('light');
+                  onInspectItem(item);
+                }}
+              >
+                <View style={[styles.issueBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)' }]}>
+                  <Ionicons name="shield-outline" size={18} color={colors.warning} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.issueTitle}>{item.title}</Text>
+                  <Text style={styles.issueHint}>Short or low-character complexity</Text>
+                </View>
+              </PressableScale>
+              {onFixItem ? (
+                <SecondaryButton compact label="Fix" onPress={() => onFixItem(item)} />
+              ) : (
+                <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
+              )}
+            </View>
           ))}
         </View>
       )}
@@ -158,6 +202,42 @@ export function SecurityScreen({ items, onInspectItem }: SecurityScreenProps) {
               </View>
               <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
             </PressableScale>
+          ))}
+        </View>
+      )}
+
+      {agedEntries.length > 0 && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>
+            ROTATION REMINDERS • 180+ DAYS ({agedEntries.length})
+          </Text>
+          {agedEntries.map(({ item, ageDays }) => (
+            <View key={`aged-${item.id}`} style={styles.issueRow}>
+              <PressableScale
+                containerStyle={{ flex: 1 }}
+                style={styles.issueTapArea}
+                accessibilityLabel={`Rotate ${item.title}`}
+                onPress={() => {
+                  triggerHaptic('light');
+                  onInspectItem(item);
+                }}
+              >
+                <View style={[styles.issueBadge, { backgroundColor: 'rgba(56, 189, 248, 0.14)' }]}>
+                  <Ionicons name="time-outline" size={18} color="#38BDF8" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.issueTitle}>{item.title}</Text>
+                  <Text style={styles.issueHint}>
+                    Last updated {ageDays} days ago — consider rotating
+                  </Text>
+                </View>
+              </PressableScale>
+              {onFixItem ? (
+                <SecondaryButton compact label="Rotate" onPress={() => onFixItem(item)} />
+              ) : (
+                <Ionicons name="chevron-forward" size={16} color={colors.textDim} />
+              )}
+            </View>
           ))}
         </View>
       )}
@@ -261,6 +341,30 @@ const createStyles = (c: WssColorPalette) => ({
     fontSize: 12,
     lineHeight: 17,
   },
+  coverageRow: {
+    flexDirection: 'row' as const,
+    gap: 8,
+  },
+  coveragePill: {
+    flex: 1,
+    alignItems: 'center' as const,
+    backgroundColor: c.surface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    borderRadius: WSS_RADIUS.md,
+    paddingVertical: 8,
+  },
+  coverageVal: {
+    color: c.text,
+    fontSize: 15,
+    fontWeight: '800' as const,
+  },
+  coverageLbl: {
+    color: c.textMuted,
+    fontSize: 10.5,
+    fontWeight: '600' as const,
+    marginTop: 1,
+  },
   cleanCard: {
     backgroundColor: c.surface,
     borderWidth: 1,
@@ -293,12 +397,17 @@ const createStyles = (c: WssColorPalette) => ({
   issueRow: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    gap: 12,
+    gap: 10,
     backgroundColor: c.surface,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
     borderRadius: WSS_RADIUS.lg,
     padding: 13,
+  },
+  issueTapArea: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 12,
   },
   issueBadge: {
     width: 36,

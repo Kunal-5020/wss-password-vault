@@ -3,6 +3,12 @@ import { Alert, BackHandler, ScrollView, Text, View } from 'react-native';
 import Animated, { FadeInLeft, FadeInRight, useReducedMotion } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import { openExternalUrl, ZEROKEEP_APP_INFO } from '../lib/app-info';
+import {
+  isAndroidAutofillModulePresent,
+  isSystemAutofillEnabled,
+  openSystemAutofillPicker,
+} from '../lib/autofill-bridge';
+import { isFlagSecureSupported } from '../lib/privacy-screen';
 import type {
   AppLockMode,
   LocalVaultProfile,
@@ -29,7 +35,14 @@ import {
   VaultTextField,
 } from '../components/VaultUI';
 
-type SettingsSectionPage = 'MAIN' | 'LOCK' | 'BACKUP' | 'APPEARANCE' | 'ABOUT';
+type SettingsSectionPage =
+  | 'MAIN'
+  | 'LOCK'
+  | 'DEVELOPER'
+  | 'BACKUP'
+  | 'APPEARANCE'
+  | 'GUIDE'
+  | 'ABOUT';
 
 interface SettingsScreenProps {
   session: MobileVaultSession;
@@ -45,17 +58,28 @@ interface SettingsScreenProps {
     biometricsEnabled?: boolean;
     alwaysLock?: boolean;
   }) => Promise<void>;
+  onOpenGeneratorPopup: (initialCategory?: 'DEV' | 'STANDARD') => void;
+  onVerifySensitiveAction?: (reason: string) => Promise<boolean>;
   onOpenExport: () => void;
   onOpenImport: () => void;
   onLockVault: () => void;
   onResetAllData: () => Promise<void>;
 }
 
-const TIMEOUT_OPTIONS: Array<{ label: string; value: AutoLockTimeout }> = [
-  { label: 'Always', value: 0 },
-  { label: '1 min', value: 60 },
-  { label: '5 min', value: 300 },
-  { label: 'Never', value: -1 },
+const TIMEOUT_OPTIONS: Array<{ label: string; sub: string; value: AutoLockTimeout }> = [
+  { label: 'Immediately (0s)', sub: 'Lock right away whenever you leave ZeroKeep', value: 0 },
+  { label: '1 minute', sub: 'Stay unlocked for 1 min when switching apps', value: 60 },
+  {
+    label: '2 minutes (Recommended)',
+    sub: 'Best for copy & pasting ID, 2FA, and password',
+    value: 120,
+  },
+  { label: '5 minutes', sub: 'Stay unlocked for 5 min across apps', value: 300 },
+  {
+    label: 'Remember Login (Stay Unlocked)',
+    sub: 'Never auto-lock until closed or locked manually',
+    value: -1,
+  },
 ];
 
 const BACKDROP_OPTIONS: Array<{
@@ -104,6 +128,8 @@ export function SettingsScreen({
   onUpdateSettings,
   onUpdateProfileName,
   onUpdateLock,
+  onOpenGeneratorPopup,
+  onVerifySensitiveAction,
   onOpenExport,
   onOpenImport,
   onLockVault,
@@ -115,12 +141,21 @@ export function SettingsScreen({
 
   const [subPage, setSubPage] = useState<SettingsSectionPage>('MAIN');
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showTimeoutModal, setShowTimeoutModal] = useState(false);
   const [draftName, setDraftName] = useState(session.displayName);
 
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [newLockPw, setNewLockPw] = useState('');
   const [confirmLockPw, setConfirmLockPw] = useState('');
   const [savingLock, setSavingLock] = useState(false);
+  const [systemAutofillActive, setSystemAutofillActive] = useState(false);
+  const autofillSupported = isAndroidAutofillModulePresent();
+  const flagSecureSupported = isFlagSecureSupported();
+
+  useEffect(() => {
+    if (subPage !== 'LOCK' || !autofillSupported) return;
+    isSystemAutofillEnabled().then(setSystemAutofillActive).catch(() => undefined);
+  }, [autofillSupported, subPage]);
 
   const initials = (session.displayName || 'ZK').slice(0, 2).toUpperCase();
 
@@ -155,7 +190,7 @@ export function SettingsScreen({
       await onUpdateLock({
         lockMode: 'PASSWORD',
         appPassword: newLockPw.trim(),
-        alwaysLock: true,
+        alwaysLock: false,
       });
       setNewLockPw('');
       setConfirmLockPw('');
@@ -172,15 +207,19 @@ export function SettingsScreen({
     }
   }
 
-  function handleLockModePick(target: AppLockMode) {
+  async function handleLockModePick(target: AppLockMode) {
     if (target === profile.lockMode) return;
     if (target === 'PASSWORD') {
       setShowPasswordModal(true);
       return;
     }
+    if (target === 'NONE' && onVerifySensitiveAction) {
+      const ok = await onVerifySensitiveAction('Verify identity to disable ZeroKeep lock');
+      if (!ok) return;
+    }
     onUpdateLock({
       lockMode: target,
-      alwaysLock: target !== 'NONE',
+      alwaysLock: false,
       biometricsEnabled: target === 'DEVICE',
     }).catch((err) =>
       Alert.alert('Error', err instanceof Error ? err.message : 'Unable to switch lock mode.'),
@@ -196,7 +235,13 @@ export function SettingsScreen({
         {
           text: 'Delete Everything',
           style: 'destructive',
-          onPress: () => onResetAllData(),
+          onPress: async () => {
+            if (onVerifySensitiveAction) {
+              const ok = await onVerifySensitiveAction('Verify identity to reset ZeroKeep');
+              if (!ok) return;
+            }
+            await onResetAllData();
+          },
         },
       ],
     );
@@ -287,6 +332,30 @@ export function SettingsScreen({
 
             <PressableScale
               style={styles.menuRow}
+              accessibilityLabel="Developer and Secret Generator Studio"
+              onPress={() => {
+                triggerHaptic('selection');
+                setSubPage('DEVELOPER');
+              }}
+            >
+              <View style={[styles.menuIconBox, { backgroundColor: 'rgba(14, 165, 233, 0.14)' }]}>
+                <Ionicons name="code-slash-outline" size={19} color="#38BDF8" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.menuTitle}>Secret Generator &amp; Dev Presets</Text>
+                <Text style={styles.menuSub}>
+                  {settings.developerSecretsEnabled
+                    ? 'App, Session, API & DB secrets enabled'
+                    : 'Normal passwords & passphrases only'}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
+            </PressableScale>
+
+            <View style={styles.divider} />
+
+            <PressableScale
+              style={styles.menuRow}
               accessibilityLabel="Backup and Phone Transfer"
               onPress={() => {
                 triggerHaptic('selection');
@@ -320,6 +389,28 @@ export function SettingsScreen({
                 <Text style={styles.menuTitle}>Appearance &amp; Motion</Text>
                 <Text style={styles.menuSub}>
                   {settings.colorScheme} theme • {settings.backgroundTheme}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
+            </PressableScale>
+
+            <View style={styles.divider} />
+
+            <PressableScale
+              style={styles.menuRow}
+              accessibilityLabel="Feature and Settings Guide"
+              onPress={() => {
+                triggerHaptic('selection');
+                setSubPage('GUIDE');
+              }}
+            >
+              <View style={[styles.menuIconBox, { backgroundColor: 'rgba(16, 185, 129, 0.14)' }]}>
+                <Ionicons name="book-outline" size={19} color={colors.successText} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.menuTitle}>Feature &amp; Settings Guide</Text>
+                <Text style={styles.menuSub}>
+                  How to configure Autofill, Grace Lock, .env &amp; Shortcuts
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={17} color={colors.textDim} />
@@ -472,43 +563,37 @@ export function SettingsScreen({
 
             {profile.lockMode !== 'NONE' && (
               <>
-                <VaultSwitchRow
-                  icon="shield-checkmark-outline"
-                  title="Always Lock When Leaving App"
-                  subtitle="Require unlock immediately whenever you switch away"
-                  value={profile.alwaysLock}
-                  onValueChange={(next) =>
-                    onUpdateLock({ lockMode: profile.lockMode, alwaysLock: next }).catch(
-                      () => undefined,
-                    )
-                  }
-                />
-
-                {!profile.alwaysLock && (
-                  <View style={{ gap: 8 }}>
-                    <Text style={styles.subLabel}>Auto-Lock Timeout</Text>
-                    <View style={styles.timeoutRow}>
-                      {TIMEOUT_OPTIONS.map((opt) => {
-                        const active = settings.autoLockSeconds === opt.value;
-                        return (
-                          <PressableScale
-                            key={opt.label}
-                            containerStyle={{ flex: 1 }}
-                            style={[styles.timeoutPill, active && styles.timeoutPillActive]}
-                            onPress={() => {
-                              triggerHaptic('selection');
-                              onUpdateSettings({ autoLockSeconds: opt.value });
-                            }}
-                          >
-                            <Text style={[styles.timeoutText, active && styles.timeoutTextActive]}>
-                              {opt.label}
-                            </Text>
-                          </PressableScale>
-                        );
-                      })}
-                    </View>
-                  </View>
-                )}
+                <View style={{ gap: 8 }}>
+                  <Text style={styles.subLabel}>Remember Login When Switching Apps</Text>
+                  <Text style={styles.helperText}>
+                    Tap below to choose how long ZeroKeep stays unlocked while switching apps to
+                    copy and paste credentials.
+                  </Text>
+                  {(() => {
+                    const currentVal: AutoLockTimeout = profile.alwaysLock
+                      ? 0
+                      : settings.autoLockSeconds;
+                    const activeOpt =
+                      TIMEOUT_OPTIONS.find((o) => o.value === currentVal) ?? TIMEOUT_OPTIONS[2]!;
+                    return (
+                      <PressableScale
+                        accessibilityLabel="Choose remember login duration"
+                        style={[styles.choiceCard, styles.choiceCardActive]}
+                        onPress={() => {
+                          triggerHaptic('selection');
+                          setShowTimeoutModal(true);
+                        }}
+                      >
+                        <Ionicons name="time-outline" size={19} color={colors.primaryBright} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.choiceTitle}>{activeOpt.label}</Text>
+                          <Text style={styles.choiceSub}>{activeOpt.sub}</Text>
+                        </View>
+                        <Ionicons name="chevron-down" size={18} color={colors.primaryBright} />
+                      </PressableScale>
+                    );
+                  })()}
+                </View>
 
                 <View style={styles.divider} />
               </>
@@ -522,6 +607,53 @@ export function SettingsScreen({
               onValueChange={(next) => onUpdateSettings({ clipboardClearEnabled: next })}
             />
 
+            {flagSecureSupported && (
+              <>
+                <View style={styles.divider} />
+                <VaultSwitchRow
+                  icon="eye-off-outline"
+                  title="Block Screenshots & Screen Recording"
+                  subtitle="Apply Android FLAG_SECURE across vault & autofill screens"
+                  value={settings.flagSecureEnabled ?? true}
+                  onValueChange={(next) => onUpdateSettings({ flagSecureEnabled: next })}
+                />
+              </>
+            )}
+
+            {autofillSupported && (
+              <>
+                <View style={styles.divider} />
+                <VaultSwitchRow
+                  icon="sparkles-outline"
+                  title="Android Autofill Service (Opt-In)"
+                  subtitle="Hardware Keystore + Biometric-locked fill for Chrome & apps"
+                  value={Boolean(settings.autofillEnabled)}
+                  onValueChange={(next) => onUpdateSettings({ autofillEnabled: next })}
+                />
+                {settings.autofillEnabled && (
+                  <SecondaryButton
+                    icon="settings-outline"
+                    label={
+                      systemAutofillActive
+                        ? 'ZeroKeep Autofill Active (Change)'
+                        : 'Set ZeroKeep in Android Autofill Settings'
+                    }
+                    onPress={() => {
+                      openSystemAutofillPicker()
+                        .then(() => {
+                          setTimeout(() => {
+                            isSystemAutofillEnabled()
+                              .then(setSystemAutofillActive)
+                              .catch(() => undefined);
+                          }, 800);
+                        })
+                        .catch(() => undefined);
+                    }}
+                  />
+                )}
+              </>
+            )}
+
             {profile.lockMode !== 'NONE' && (
               <SecondaryButton
                 icon="lock-closed-outline"
@@ -533,7 +665,44 @@ export function SettingsScreen({
         </Animated.ScrollView>
       )}
 
-      {/* SUB-SCREEN 2: BACKUP & TRANSFER */}
+      {/* SUB-SCREEN 2: DEVELOPER & SECRET STUDIO */}
+      {subPage === 'DEVELOPER' && (
+        <Animated.ScrollView
+          key="settings-developer"
+          entering={subEntering}
+          contentContainerStyle={styles.scroll}
+          showsVerticalScrollIndicator={false}
+        >
+          {renderSubHeader('Secret Generator & Dev Presets')}
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>APP &amp; WEB DEV OPTIONS</Text>
+            <Text style={styles.helperText}>
+              Generate cryptographically random secrets for apps and websites: Session Secrets,
+              JWT Signing Keys, API Keys, AES-256 Keys, Webhook Secrets, Database Passwords, and
+              UUID v4. Turn off if you only need normal passwords and passphrases.
+            </Text>
+
+            <VaultSwitchRow
+              icon="code-slash-outline"
+              title="Enable Dev & App Secret Presets"
+              subtitle="Show Session, JWT, API, Hex, DB & UUID presets in Generator and Add Secret"
+              value={settings.developerSecretsEnabled}
+              onValueChange={(next) =>
+                onUpdateSettings({ developerSecretsEnabled: next })
+              }
+            />
+
+            <PrimaryGradientButton
+              label="Open Secret Generator Pop-Up"
+              icon="sparkles-outline"
+              onPress={() => onOpenGeneratorPopup('DEV')}
+            />
+          </View>
+        </Animated.ScrollView>
+      )}
+
+      {/* SUB-SCREEN 3: BACKUP & TRANSFER */}
       {subPage === 'BACKUP' && (
         <Animated.ScrollView
           key="settings-backup"
@@ -552,7 +721,13 @@ export function SettingsScreen({
             <PrimaryGradientButton
               label="Export Encrypted Backup"
               icon="share-outline"
-              onPress={onOpenExport}
+              onPress={async () => {
+                if (onVerifySensitiveAction) {
+                  const ok = await onVerifySensitiveAction('Verify identity before exporting vault');
+                  if (!ok) return;
+                }
+                onOpenExport();
+              }}
             />
             <SecondaryButton
               icon="cloud-download-outline"
@@ -650,7 +825,104 @@ export function SettingsScreen({
         </Animated.ScrollView>
       )}
 
-      {/* SUB-SCREEN 4: OPEN-SOURCE PROOF & ABOUT */}
+      {/* SUB-SCREEN 5: FEATURE & SETTINGS GUIDE */}
+      {subPage === 'GUIDE' && (
+        <Animated.ScrollView
+          key="settings-guide"
+          entering={subEntering}
+          contentContainerStyle={styles.scroll}
+          showsVerticalScrollIndicator={false}
+        >
+          {renderSubHeader('Feature & Settings Guide')}
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>1. REMEMBER LOGIN FOR COPY-PASTE</Text>
+            <Text style={styles.helperText}>
+              Keep ZeroKeep unlocked while switching apps to paste Username, 2FA, and Password.
+              {'\n'}• Default is 2 min grace window (plus 2 min extension after any Copy).
+              {'\n'}• Choose Remember to stay unlocked until you close the app or tap Lock.
+            </Text>
+            <SecondaryButton
+              compact
+              icon="lock-closed-outline"
+              label="Configure Lock & Grace Window"
+              onPress={() => setSubPage('LOCK')}
+            />
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>2. ANDROID AUTOFILL (CHROME & APPS)</Text>
+            <Text style={styles.helperText}>
+              1. Go to App Lock &amp; Security and turn on Android Autofill Service.
+              {'\n'}2. Tap Set ZeroKeep in Android Autofill Settings and pick ZeroKeep.
+              {'\n'}3. When signing in inside Chrome or apps, tap &quot;Fill with ZeroKeep&quot;,
+              confirm biometrics, and your username, password, and live 2FA code fill/copy cleanly.
+            </Text>
+            <SecondaryButton
+              compact
+              icon="sparkles-outline"
+              label="Open Autofill Settings"
+              onPress={() => setSubPage('LOCK')}
+            />
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>3. PIN TO TOP &amp; NOTIFICATION QUICK-COPY</Text>
+            <Text style={styles.helperText}>
+              • Open any entry and tap Pin to Top to keep User, Secret, and 2FA buttons handy at the
+              top of Vault.
+              {'\n'}• Tap the Bell icon on the Quick Copy card to mirror Copy buttons into your
+              Android notification shade (kept only in RAM, auto-clears in 2 minutes).
+            </Text>
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>4. DEV &amp; APP SECRETS + .ENV BUNDLES</Text>
+            <Text style={styles.helperText}>
+              • Use Generate → Pop-Up for Session Secrets, JWT Keys, API Tokens, AES-256 Keys,
+              Webhook Secrets, DB-Safe Passwords, and UUIDs.
+              {'\n'}• In Add Secret → More Options, tap + Project .env Bundle or Paste .env Block
+              to store multiple keys together.
+              {'\n'}• Tap the Share icon inside any Section (or Linked Details) to copy everything
+              as a ready .env file.
+            </Text>
+            <SecondaryButton
+              compact
+              icon="code-slash-outline"
+              label="Open Dev Secret Generator Pop-Up"
+              onPress={() => onOpenGeneratorPopup('DEV')}
+            />
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>5. CHROME CSV, BITWARDEN &amp; BACKUPS</Text>
+            <Text style={styles.helperText}>
+              • Switch to Chrome / Bitwarden inside Import to paste exported CSV or Bitwarden JSON
+              completely offline into a chosen folder.
+              {'\n'}• Use Export Encrypted Backup (or Section Export) when moving phones.
+            </Text>
+            <SecondaryButton
+              compact
+              icon="swap-horizontal-outline"
+              label="Open Backup & Import"
+              onPress={() => setSubPage('BACKUP')}
+            />
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>6. SHORTCUTS, QUICK TILE &amp; PRIVACY</Text>
+            <Text style={styles.helperText}>
+              • Long-press the ZeroKeep home-screen icon for instant Search Vault, 2FA Codes, or
+              Generate Secret shortcuts.
+              {'\n'}• Edit Android Quick Settings (pull-down shade) to add the ZeroKeep Vault tile.
+              {'\n'}• Block Screenshots &amp; Screen Recording stays ON by default in App Lock &amp;
+              Security, and revealed secrets auto-hide after 20 seconds.
+            </Text>
+          </View>
+        </Animated.ScrollView>
+      )}
+
+      {/* SUB-SCREEN 6: OPEN-SOURCE PROOF & ABOUT */}
       {subPage === 'ABOUT' && (
         <Animated.ScrollView
           key="settings-about"
@@ -717,6 +989,58 @@ export function SettingsScreen({
           </View>
         </Animated.ScrollView>
       )}
+
+      {/* Remember Login Duration Picker Modal */}
+      <VaultModal visible={showTimeoutModal} onClose={() => setShowTimeoutModal(false)}>
+        <Text style={styles.modalTitle}>Remember Login Timing</Text>
+        <Text style={styles.helperText}>
+          Choose how long ZeroKeep stays unlocked when switching out to paste your ID, 2FA code,
+          or password.
+        </Text>
+        <View style={{ gap: 8 }}>
+          {TIMEOUT_OPTIONS.map((opt) => {
+            const currentVal: AutoLockTimeout = profile.alwaysLock ? 0 : settings.autoLockSeconds;
+            const active = currentVal === opt.value;
+            return (
+              <PressableScale
+                key={opt.value}
+                accessibilityLabel={opt.label}
+                style={[styles.choiceCard, active && styles.choiceCardActive]}
+                onPress={() => {
+                  triggerHaptic('selection');
+                  onUpdateSettings({
+                    autoLockSeconds: opt.value,
+                    lockPolicyV2Migrated: true,
+                  });
+                  if (profile.alwaysLock !== (opt.value === 0)) {
+                    onUpdateLock({
+                      lockMode: profile.lockMode,
+                      alwaysLock: opt.value === 0,
+                    }).catch(() => undefined);
+                  }
+                  setShowTimeoutModal(false);
+                }}
+              >
+                <Ionicons name="time-outline" size={19} color={colors.primaryBright} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.choiceTitle}>{opt.label}</Text>
+                  <Text style={styles.choiceSub}>{opt.sub}</Text>
+                </View>
+                <Ionicons
+                  name={active ? 'checkmark-circle' : 'ellipse-outline'}
+                  size={21}
+                  color={active ? colors.primaryBright : colors.textDim}
+                />
+              </PressableScale>
+            );
+          })}
+        </View>
+        <SecondaryButton
+          variant="ghost"
+          label="Close"
+          onPress={() => setShowTimeoutModal(false)}
+        />
+      </VaultModal>
 
       {/* Edit Name Dialog */}
       <VaultModal visible={showProfileModal} onClose={() => setShowProfileModal(false)}>

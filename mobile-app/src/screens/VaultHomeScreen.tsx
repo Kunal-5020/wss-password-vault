@@ -18,6 +18,7 @@ import type {
   MobileVaultItemType,
   VaultSection,
 } from '../lib/mobile-vault-crypto';
+import { formatSectionItemsAsDotEnv } from '../lib/env-bundle';
 import type { MobileVaultSession } from '../lib/mobile-vault-storage';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { AnimatedWssLogo } from '../components/AnimatedWssLogo';
@@ -48,6 +49,12 @@ interface VaultHomeScreenProps {
   onDeleteSection: (id: string) => Promise<void>;
   onMoveItemsToSection: (itemIds: string[], targetSectionId?: string) => Promise<void>;
   onLockNow: () => void;
+  onExportSection?: (
+    sec: VaultSection,
+    scopedItems: MobileVaultItem[],
+    scopedSections: VaultSection[],
+  ) => void;
+  searchFocusToken?: number;
 }
 
 export function getSectionPathLabel(
@@ -82,6 +89,8 @@ export function VaultHomeScreen({
   onDeleteSection,
   onMoveItemsToSection,
   onLockNow,
+  onExportSection,
+  searchFocusToken = 0,
 }: VaultHomeScreenProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
@@ -90,6 +99,7 @@ export function VaultHomeScreen({
 
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<MobileVaultItemType | 'ALL'>('ALL');
+  const [sortMode, setSortMode] = useState<'RECENT' | 'AZ'>('RECENT');
   const [currentSectionId, setCurrentSectionId] = useState<string | undefined>(undefined);
 
   // Multi-Select / Connect & Move to Section state
@@ -111,6 +121,7 @@ export function VaultHomeScreen({
   } | null>(null);
   const [sectionNameDraft, setSectionNameDraft] = useState('');
   const [savingSection, setSavingSection] = useState(false);
+  const [sectionActionTarget, setSectionActionTarget] = useState<VaultSection | null>(null);
 
   // Reset currentSectionId if its section was deleted
   useEffect(() => {
@@ -248,10 +259,22 @@ export function VaultHomeScreen({
     return counts;
   }, [items, sections]);
 
+  const typeCounts = useMemo(() => {
+    const counts: Record<MobileVaultItemType, number> = {
+      LOGIN: 0,
+      AUTHENTICATOR: 0,
+      CARD: 0,
+      WALLET: 0,
+      NOTE: 0,
+    };
+    for (const it of items) counts[it.type] += 1;
+    return counts;
+  }, [items]);
+
   // Items visible in current view
   const visibleItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((it) => {
+    const list = items.filter((it) => {
       if (filterType !== 'ALL' && it.type !== filterType) return false;
       if (q) {
         const matchCustom = it.customFields?.some(
@@ -260,6 +283,7 @@ export function VaultHomeScreen({
         return (
           it.title.toLowerCase().includes(q) ||
           (it.username && it.username.toLowerCase().includes(q)) ||
+          (it.websiteUrl && it.websiteUrl.toLowerCase().includes(q)) ||
           (it.accountTag && it.accountTag.toLowerCase().includes(q)) ||
           (it.issuer && it.issuer.toLowerCase().includes(q)) ||
           Boolean(matchCustom)
@@ -270,7 +294,11 @@ export function VaultHomeScreen({
       }
       return (it.sectionId ?? undefined) === currentSectionId;
     });
-  }, [currentSectionId, filterType, items, search]);
+    if (sortMode === 'AZ') {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return list;
+  }, [currentSectionId, filterType, items, search, sortMode]);
 
   function toggleSelectItem(id: string) {
     setSelectedIds((prev) => {
@@ -342,24 +370,48 @@ export function VaultHomeScreen({
     }
   }
 
+  function collectDescendantIds(rootId: string): Set<string> {
+    const out = new Set<string>([rootId]);
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      for (const s of sections) {
+        if (s.parentId === id && !out.has(s.id)) {
+          out.add(s.id);
+          queue.push(s.id);
+        }
+      }
+    }
+    return out;
+  }
+
   function promptSectionActions(sec: VaultSection) {
-    Alert.alert(sec.name, 'Manage this section', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Rename',
-        onPress: () => {
-          setSectionNameDraft(sec.name);
-          setSectionModal({ mode: 'rename', targetId: sec.id, initialName: sec.name });
-        },
-      },
-      {
-        text: 'Delete Section',
-        style: 'destructive',
-        onPress: () => {
-          onDeleteSection(sec.id).catch(() => undefined);
-        },
-      },
-    ]);
+    triggerHaptic('selection');
+    setSectionActionTarget(sec);
+  }
+
+  function handleCopySectionEnv(sec: VaultSection) {
+    const ids = collectDescendantIds(sec.id);
+    const scopedItems = items.filter((it) => it.sectionId && ids.has(it.sectionId));
+    const envBlock = formatSectionItemsAsDotEnv(scopedItems);
+    setSectionActionTarget(null);
+    if (!envBlock) {
+      Alert.alert('Nothing to Export', `No secrets or linked keys found inside "${sec.name}".`);
+      return;
+    }
+    onCopy(`${sec.name} .env`, envBlock);
+  }
+
+  function handleTriggerSectionBackup(sec: VaultSection) {
+    const ids = collectDescendantIds(sec.id);
+    const scopedItems = items.filter((it) => it.sectionId && ids.has(it.sectionId));
+    const scopedSections = sections.filter((s) => ids.has(s.id));
+    setSectionActionTarget(null);
+    if (scopedItems.length === 0) {
+      Alert.alert('Section Empty', `Add entries inside "${sec.name}" before exporting.`);
+      return;
+    }
+    onExportSection?.(sec, scopedItems, scopedSections);
   }
 
   return (
@@ -369,6 +421,7 @@ export function VaultHomeScreen({
         <View style={styles.searchRow}>
           <View style={{ flex: 1 }}>
             <VaultTextField
+              focusToken={searchFocusToken}
               icon="search-outline"
               placeholder={
                 currentSection
@@ -493,6 +546,18 @@ export function VaultHomeScreen({
               })}
             </ScrollView>
 
+            {currentSection && (
+              <IconButton
+                icon="share-outline"
+                size={16}
+                color={colors.primaryBright}
+                variant="primaryMuted"
+                accessibilityLabel={`Export or manage ${currentSection.name}`}
+                onPress={() => promptSectionActions(currentSection)}
+                style={styles.addSubBtn}
+              />
+            )}
+
             <IconButton
               icon="folder-open-outline"
               size={16}
@@ -513,29 +578,46 @@ export function VaultHomeScreen({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterRow}
         >
-          {(['ALL', 'LOGIN', 'AUTHENTICATOR', 'CARD', 'WALLET', 'NOTE'] as const).map((t) => {
-            const active = filterType === t;
-            return (
-              <PressableScale
-                key={t}
-                hitSlop={6}
-                accessibilityLabel={t === 'ALL' ? 'Show all items' : `Filter by ${ITEM_META[t].label}`}
-                style={[styles.filterPill, active && styles.filterPillActive]}
-                onPress={() => {
-                  triggerHaptic('selection');
-                  setFilterType(t);
-                }}
-              >
-                <Text style={[styles.filterText, active && styles.filterTextActive]}>
-                  {t === 'ALL'
-                    ? currentSection
-                      ? `All Here (${visibleItems.length})`
-                      : `All (${items.length})`
-                    : ITEM_META[t].label}
-                </Text>
-              </PressableScale>
-            );
-          })}
+          {(['ALL', 'LOGIN', 'AUTHENTICATOR', 'CARD', 'WALLET', 'NOTE'] as const)
+            .filter((t) => t === 'ALL' || filterType === t || typeCounts[t] > 0)
+            .map((t) => {
+              const active = filterType === t;
+              return (
+                <PressableScale
+                  key={t}
+                  hitSlop={6}
+                  accessibilityLabel={t === 'ALL' ? 'Show all items' : `Filter by ${ITEM_META[t].label}`}
+                  style={[styles.filterPill, active && styles.filterPillActive]}
+                  onPress={() => {
+                    triggerHaptic('selection');
+                    setFilterType(t);
+                  }}
+                >
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                    {t === 'ALL'
+                      ? currentSection
+                        ? `All Here (${visibleItems.length})`
+                        : `All (${items.length})`
+                      : `${ITEM_META[t].label} (${typeCounts[t]})`}
+                  </Text>
+                </PressableScale>
+              );
+            })}
+          {items.length > 1 && (
+            <PressableScale
+              hitSlop={6}
+              accessibilityLabel={`Sort order: ${sortMode === 'AZ' ? 'A to Z' : 'Recent'}`}
+              style={[styles.filterPill, sortMode === 'AZ' && styles.filterPillActive]}
+              onPress={() => {
+                triggerHaptic('selection');
+                setSortMode((m) => (m === 'RECENT' ? 'AZ' : 'RECENT'));
+              }}
+            >
+              <Text style={[styles.filterText, sortMode === 'AZ' && styles.filterTextActive]}>
+                {sortMode === 'AZ' ? 'Sort: A–Z' : 'Sort: Recent'}
+              </Text>
+            </PressableScale>
+          )}
         </ScrollView>
       </View>
 
@@ -914,6 +996,71 @@ export function VaultHomeScreen({
           label="Cancel"
           disabled={savingSection}
           onPress={() => setSectionModal(null)}
+        />
+      </VaultModal>
+
+      {/* Section Actions Modal (.env Export, Encrypted Section Export, Rename, Delete) */}
+      <VaultModal
+        visible={sectionActionTarget !== null}
+        onClose={() => setSectionActionTarget(null)}
+      >
+        <Text style={styles.modalTitle}>{sectionActionTarget?.name ?? 'Section'}</Text>
+        <Text style={styles.modalSub}>
+          Manage this section or export its secrets offline.
+        </Text>
+        {sectionActionTarget && (
+          <View style={{ gap: 10 }}>
+            <SecondaryButton
+              icon="document-text-outline"
+              label="Copy Section as .env"
+              onPress={() => handleCopySectionEnv(sectionActionTarget)}
+            />
+            {onExportSection && (
+              <SecondaryButton
+                icon="share-outline"
+                label="Export Encrypted Section Backup"
+                onPress={() => handleTriggerSectionBackup(sectionActionTarget)}
+              />
+            )}
+            <SecondaryButton
+              icon="create-outline"
+              label="Rename Section"
+              onPress={() => {
+                const target = sectionActionTarget;
+                setSectionActionTarget(null);
+                setSectionNameDraft(target.name);
+                setSectionModal({ mode: 'rename', targetId: target.id, initialName: target.name });
+              }}
+            />
+            <SecondaryButton
+              variant="danger"
+              icon="trash-outline"
+              label="Delete Section"
+              onPress={() => {
+                const target = sectionActionTarget;
+                setSectionActionTarget(null);
+                Alert.alert(
+                  `Delete "${target.name}"?`,
+                  'Entries and subsections inside will stay safe and move up one level.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Delete Section',
+                      style: 'destructive',
+                      onPress: () => {
+                        onDeleteSection(target.id).catch(() => undefined);
+                      },
+                    },
+                  ],
+                );
+              }}
+            />
+          </View>
+        )}
+        <SecondaryButton
+          variant="ghost"
+          label="Close"
+          onPress={() => setSectionActionTarget(null)}
         />
       </VaultModal>
     </View>

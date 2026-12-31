@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   BackHandler,
   Pressable,
   ScrollView,
@@ -37,6 +38,7 @@ import {
   type MobileVaultItemType,
   type VaultSection,
 } from '../lib/mobile-vault-crypto';
+import { parseDotEnvLines } from '../lib/env-bundle';
 import { parseOtpAuthUri } from '../lib/totp';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { EASE_OUT, PressableScale, projectVelocity, rubberbandClamp } from '../components/Motion';
@@ -62,6 +64,7 @@ const FIELD_TEMPLATES: Array<{
   { label: 'Card Number', kind: 'CARD', icon: 'card-outline' },
   { label: 'PIN', kind: 'PIN', icon: 'keypad-outline' },
   { label: '2FA Key', kind: 'TOTP', icon: 'timer-outline' },
+  { label: 'SESSION_SECRET', kind: 'SECRET', icon: 'code-slash-outline' },
   { label: 'Custom Field', kind: 'TEXT', icon: 'add-circle-outline' },
 ];
 
@@ -71,11 +74,17 @@ function deriveSmartTitle(
   username: string,
   secretValue: string,
   extraNote: string,
+  websiteUrl = '',
 ): string {
   const clean = explicitTitle.trim();
   if (clean) return clean;
 
   if (type === 'LOGIN') {
+    const rawUrl = websiteUrl.trim();
+    if (rawUrl) {
+      const host = rawUrl.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0];
+      if (host) return host;
+    }
     const u = username.trim();
     if (u.includes('@')) {
       const domain = u.split('@')[1]?.split('.')[0];
@@ -103,8 +112,12 @@ interface AddSecretSheetProps {
   editingItem?: MobileVaultItem | null;
   presetType?: MobileVaultItemType;
   presetSectionId?: string;
+  presetTitle?: string;
+  presetSecret?: string;
+  developerSecretsEnabled?: boolean;
   sections: VaultSection[];
   onClose: () => void;
+  onOpenGeneratorPopup?: (onApply: (secret: string, suggestedTitle?: string) => void) => void;
   onSave: (
     draft: Omit<MobileVaultItem, 'id' | 'updatedAt'>,
     editingId?: string,
@@ -121,8 +134,12 @@ export function AddSecretSheet({
   editingItem = null,
   presetType = 'LOGIN',
   presetSectionId,
+  presetTitle,
+  presetSecret,
+  developerSecretsEnabled = true,
   sections,
   onClose,
+  onOpenGeneratorPopup,
   onSave,
 }: AddSecretSheetProps) {
   const { isDark, colors } = useWssTheme();
@@ -143,11 +160,14 @@ export function AddSecretSheet({
   const [showQrScanner, setShowQrScanner] = useState(false);
 
   const [username, setUsername] = useState('');
+  const [websiteUrl, setWebsiteUrl] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [cvv, setCvv] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
   const [extraNote, setExtraNote] = useState('');
   const [customFields, setCustomFields] = useState<CustomVaultField[]>([]);
+  const [showEnvImporter, setShowEnvImporter] = useState(false);
+  const [envPasteDraft, setEnvPasteDraft] = useState('');
   const [saving, setSaving] = useState(false);
 
   const translateY = useSharedValue(defaultSheetHeight);
@@ -194,8 +214,11 @@ export function AddSecretSheet({
         );
         setCvv(editingItem.cvv ?? '');
         setTotpSecret(editingItem.totpSecret ?? '');
+        setWebsiteUrl(editingItem.websiteUrl ?? '');
         setExtraNote(editingItem.notes ?? '');
         setCustomFields(editingItem.customFields ? [...editingItem.customFields] : []);
+        setShowEnvImporter(false);
+        setEnvPasteDraft('');
         setShowMoreOptions(
           Boolean(
             editingItem.notes ||
@@ -208,15 +231,18 @@ export function AddSecretSheet({
         );
       } else {
         setNewType(presetType);
-        setTitle('');
+        setTitle(presetTitle ?? '');
         setAccountTag('');
         setSectionId(presetSectionId);
         setUsername('');
-        setSecretValue('');
+        setSecretValue(presetSecret ?? '');
         setCvv('');
         setTotpSecret('');
+        setWebsiteUrl('');
         setExtraNote('');
         setCustomFields([]);
+        setShowEnvImporter(false);
+        setEnvPasteDraft('');
         setShowMoreOptions(false);
       }
       return;
@@ -233,7 +259,7 @@ export function AddSecretSheet({
       }),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingItem, presetSectionId, presetType, reduced, visible]);
+  }, [editingItem, presetSectionId, presetSecret, presetTitle, presetType, reduced, visible]);
 
   function dismissSmooth() {
     if (saving || showQrScanner) return;
@@ -350,14 +376,61 @@ export function AddSecretSheet({
   }
 
   function removeExtraField(id: string) {
-    triggerHaptic('selection');
+    triggerHaptic('light');
     setCustomFields((prev) => prev.filter((f) => f.id !== id));
+  }
+
+  function applyProjectEnvStarter() {
+    triggerHaptic('light');
+    setShowMoreOptions(true);
+    if (!title.trim()) setTitle('Project .env');
+    setCustomFields((prev) => {
+      const existing = new Set(prev.map((f) => f.label.toUpperCase()));
+      const additions: CustomVaultField[] = [];
+      const defaults: Array<{ label: string; kind: CustomFieldKind }> = [
+        { label: 'SESSION_SECRET', kind: 'SECRET' },
+        { label: 'API_KEY', kind: 'SECRET' },
+        { label: 'DATABASE_URL', kind: 'URL' },
+      ];
+      defaults.forEach((d, idx) => {
+        if (!existing.has(d.label)) {
+          additions.push({
+            id: `cf-env-${Date.now()}-${idx}`,
+            label: d.label,
+            value: d.kind === 'SECRET' ? generateMobileStrongPassword(32) : '',
+            kind: d.kind,
+          });
+        }
+      });
+      return [...prev, ...additions];
+    });
+  }
+
+  function importDotEnvDraft() {
+    const parsed = parseDotEnvLines(envPasteDraft);
+    if (parsed.length === 0) return;
+    triggerHaptic('success');
+    const mapped: CustomVaultField[] = parsed.map((entry, idx) => ({
+      id: `cf-imp-${Date.now()}-${idx}`,
+      label: entry.key,
+      value: entry.value,
+      kind: /url|uri|host|endpoint/i.test(entry.key) ? 'URL' : 'SECRET',
+    }));
+    setCustomFields((prev) => [...prev, ...mapped]);
+    setEnvPasteDraft('');
+    setShowEnvImporter(false);
   }
 
   const canSave =
     newType === 'NOTE'
-      ? Boolean(title.trim() || extraNote.trim())
-      : Boolean(title.trim() || username.trim() || secretValue.trim());
+      ? Boolean(title.trim() || extraNote.trim() || customFields.some((f) => f.value.trim()))
+      : Boolean(
+          title.trim() ||
+            username.trim() ||
+            websiteUrl.trim() ||
+            secretValue.trim() ||
+            customFields.some((f) => f.value.trim()),
+        );
 
   async function handleSubmit() {
     if (!canSave || saving) return;
@@ -373,6 +446,7 @@ export function AddSecretSheet({
         username,
         secretValue,
         extraNote,
+        websiteUrl,
       );
 
       const prevHistory = editingItem?.history ?? [];
@@ -411,6 +485,7 @@ export function AddSecretSheet({
                 username: username.trim() || undefined,
                 password: secretValue || undefined,
                 totpSecret: totpSecret.trim() || undefined,
+                websiteUrl: websiteUrl.trim() || undefined,
               }
             : {}),
           ...(newType === 'AUTHENTICATOR'
@@ -437,6 +512,8 @@ export function AddSecretSheet({
       );
       triggerHaptic('success');
       onClose();
+    } catch (err) {
+      Alert.alert('Save Failed', err instanceof Error ? err.message : 'Unable to save entry.');
     } finally {
       setSaving(false);
     }
@@ -475,20 +552,20 @@ export function AddSecretSheet({
           <GestureDetector gesture={panGesture}>
             <View style={styles.dragZone}>
               <View style={styles.sheetHandle} />
-              <View style={styles.sheetHeader}>
-                <Text style={styles.sheetTitle}>
-                  {editingItem ? 'Edit Entry' : 'Quick Add'}
-                </Text>
-                <IconButton
-                  icon="close"
-                  size={20}
-                  color={colors.textMuted}
-                  accessibilityLabel="Close secret editor"
-                  onPress={dismissSmooth}
-                />
-              </View>
             </View>
           </GestureDetector>
+          <View style={styles.sheetHeader}>
+            <Text style={styles.sheetTitle}>
+              {editingItem ? 'Edit Entry' : 'Quick Add'}
+            </Text>
+            <IconButton
+              icon="close"
+              size={20}
+              color={colors.textMuted}
+              accessibilityLabel="Close secret editor"
+              onPress={dismissSmooth}
+            />
+          </View>
 
           <ScrollView
             contentContainerStyle={{ gap: 12, paddingBottom: 8 }}
@@ -549,6 +626,25 @@ export function AddSecretSheet({
                     }}
                   />
                   <PasswordStrengthBar password={secretValue} />
+                  {developerSecretsEnabled && onOpenGeneratorPopup && (
+                    <PressableScale
+                      hitSlop={6}
+                      style={{ alignSelf: 'flex-start', paddingVertical: 2 }}
+                      onPress={() => {
+                        triggerHaptic('light');
+                        onOpenGeneratorPopup((generated, suggestedTitle) => {
+                          setSecretValue(generated);
+                          if (!title.trim() && suggestedTitle) {
+                            setTitle(suggestedTitle);
+                          }
+                        });
+                      }}
+                    >
+                      <Text style={{ color: colors.primaryBright, fontSize: 12, fontWeight: '700' }}>
+                        Open Dev &amp; Custom Secret Pop-Up (Session, API, Hex, DB)...
+                      </Text>
+                    </PressableScale>
+                  )}
                 </View>
                 <VaultTextField
                   label="Title (Optional)"
@@ -557,6 +653,14 @@ export function AddSecretSheet({
                   value={title}
                   onChangeText={setTitle}
                   autoCapitalize="words"
+                />
+                <VaultTextField
+                  label="Website / App Link (Optional)"
+                  icon="globe-outline"
+                  placeholder="https://example.com or portal link"
+                  value={websiteUrl}
+                  onChangeText={setWebsiteUrl}
+                  keyboardType="url"
                 />
               </>
             )}
@@ -848,9 +952,82 @@ export function AddSecretSheet({
                           value={field.value}
                           onChangeText={(txt) => updateExtraField(field.id, { value: txt })}
                           secureTextEntry={field.kind === 'SECRET' || field.kind === 'PIN'}
+                          trailingAction={
+                            field.kind === 'SECRET' || field.kind === 'PIN' || field.kind === 'TEXT'
+                              ? {
+                                  label: 'Generate',
+                                  icon: 'sparkles-outline',
+                                  onPress: () =>
+                                    updateExtraField(field.id, {
+                                      value: generateMobileStrongPassword(24),
+                                    }),
+                                }
+                              : undefined
+                          }
                         />
+                        {developerSecretsEnabled &&
+                          onOpenGeneratorPopup &&
+                          (field.kind === 'SECRET' || field.kind === 'TEXT') && (
+                            <PressableScale
+                              hitSlop={6}
+                              style={{ alignSelf: 'flex-start' }}
+                              onPress={() => {
+                                triggerHaptic('light');
+                                onOpenGeneratorPopup((generated, suggestedTitle) => {
+                                  updateExtraField(field.id, {
+                                    value: generated,
+                                    label: field.label.trim() ? field.label : (suggestedTitle ?? 'SECRET'),
+                                  });
+                                });
+                              }}
+                            >
+                              <Text style={{ color: colors.primaryBright, fontSize: 11.5, fontWeight: '700' }}>
+                                Use Dev / Session Preset Pop-Up...
+                              </Text>
+                            </PressableScale>
+                          )}
                       </View>
                     ))}
+
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                      <PressableScale
+                        style={styles.templateChip}
+                        onPress={applyProjectEnvStarter}
+                      >
+                        <Ionicons name="terminal-outline" size={14} color="#38BDF8" />
+                        <Text style={styles.templateChipText}>+ Project .env Bundle</Text>
+                      </PressableScale>
+                      <PressableScale
+                        style={styles.templateChip}
+                        onPress={() => {
+                          triggerHaptic('selection');
+                          setShowEnvImporter((v) => !v);
+                        }}
+                      >
+                        <Ionicons name="clipboard-outline" size={14} color={colors.primaryBright} />
+                        <Text style={styles.templateChipText}>
+                          {showEnvImporter ? 'Hide .env Importer' : 'Paste .env Block'}
+                        </Text>
+                      </PressableScale>
+                    </View>
+
+                    {showEnvImporter && (
+                      <View style={styles.extraFieldCard}>
+                        <VaultTextField
+                          label="Paste .env lines (KEY=VALUE)"
+                          placeholder={'SESSION_SECRET=...\nAPI_KEY=...'}
+                          value={envPasteDraft}
+                          onChangeText={setEnvPasteDraft}
+                          multiline
+                        />
+                        <SecondaryButton
+                          compact
+                          icon="download-outline"
+                          label="Parse Lines into Linked Fields"
+                          onPress={importDotEnvDraft}
+                        />
+                      </View>
+                    )}
 
                     <ScrollView
                       horizontal

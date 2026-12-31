@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import { Alert, Share, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
+import { parseExternalPasswordExport } from '../lib/external-import';
 import { WSS_RADIUS, useThemedStyles, useWssTheme, type WssColorPalette } from '../theme/wss-theme';
 import { VaultModal } from './VaultModal';
 import {
   IconButton,
   PrimaryGradientButton,
   SecondaryButton,
+  SegmentedControl,
   triggerHaptic,
   VaultTextField,
 } from './VaultUI';
@@ -15,27 +17,37 @@ import {
 interface TransferBackupModalsProps {
   mode: 'export' | 'import' | null;
   itemCount: number;
+  exportTitle?: string;
   onClose: () => void;
   onGenerateExport: (passphrase: string) => Promise<string>;
   onImportBackup: (rawJson: string, passphrase: string) => Promise<{ added: number; total: number }>;
+  onImportExternal?: (
+    rawText: string,
+    sectionName?: string,
+  ) => Promise<{ added: number; total: number; formatLabel: string }>;
 }
 
 export function TransferBackupModals({
   mode,
   itemCount,
+  exportTitle,
   onClose,
   onGenerateExport,
   onImportBackup,
+  onImportExternal,
 }: TransferBackupModalsProps) {
   const { colors } = useWssTheme();
   const styles = useThemedStyles(createStyles);
+  const [importKind, setImportKind] = useState<'ZEROKEEP' | 'EXTERNAL'>('ZEROKEEP');
   const [passphrase, setPassphrase] = useState('');
   const [exportedText, setExportedText] = useState<string | null>(null);
   const [importJson, setImportJson] = useState('');
+  const [externalSectionName, setExternalSectionName] = useState('Imported Passwords');
   const [busy, setBusy] = useState(false);
 
   function handleClose() {
     if (busy) return;
+    setImportKind('ZEROKEEP');
     setPassphrase('');
     setExportedText(null);
     setImportJson('');
@@ -87,9 +99,46 @@ export function TransferBackupModals({
 
   async function handleImportSubmit() {
     if (!importJson.trim()) {
-      Alert.alert('Missing Backup', 'Paste your ZeroKeep backup data first.');
+      Alert.alert(
+        'Missing Data',
+        importKind === 'EXTERNAL'
+          ? 'Paste your Chrome/Edge/1Password CSV or Bitwarden JSON text first.'
+          : 'Paste your ZeroKeep backup data first.',
+      );
       return;
     }
+
+    if (importKind === 'EXTERNAL') {
+      if (!onImportExternal) return;
+      setBusy(true);
+      try {
+        // Validate locally before persisting
+        parseExternalPasswordExport(importJson);
+        const res = await onImportExternal(
+          importJson,
+          externalSectionName.trim() || undefined,
+        );
+        triggerHaptic('success');
+        Alert.alert(
+          `${res.formatLabel} Imported`,
+          res.added > 0
+            ? `Added ${res.added} new item${res.added === 1 ? '' : 's'} encrypted on-device (${res.total} total in vault).`
+            : 'All items from this export are already in your vault.',
+        );
+        setImportJson('');
+        setImportKind('ZEROKEEP');
+        onClose();
+      } catch (err) {
+        Alert.alert(
+          'Import Failed',
+          err instanceof Error ? err.message : 'Could not parse CSV or JSON export.',
+        );
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (passphrase.trim().length < 4) {
       Alert.alert('Passphrase Required', 'Enter the transfer passphrase used during export.');
       return;
@@ -119,7 +168,11 @@ export function TransferBackupModals({
     <VaultModal visible={mode !== null} onClose={handleClose}>
       <View style={styles.headerRow}>
         <Text style={styles.modalTitle}>
-          {mode === 'export' ? 'Export for New Phone' : 'Import Backup'}
+          {mode === 'export'
+            ? exportTitle
+              ? `Export: ${exportTitle}`
+              : 'Export for New Phone'
+            : 'Import Passwords'}
         </Text>
         <IconButton
           icon="close"
@@ -180,40 +233,78 @@ export function TransferBackupModals({
         </>
       ) : (
         <>
+          {onImportExternal && (
+            <SegmentedControl<'ZEROKEEP' | 'EXTERNAL'>
+              value={importKind}
+              onChange={(next) => {
+                setImportKind(next);
+                setImportJson('');
+              }}
+              options={[
+                { value: 'ZEROKEEP', label: 'ZeroKeep File', icon: 'shield-checkmark-outline' },
+                { value: 'EXTERNAL', label: 'Chrome / Bitwarden', icon: 'globe-outline' },
+              ]}
+            />
+          )}
+
           <Text style={styles.helperText}>
-            Paste the ZeroKeep backup JSON from your previous phone and enter its transfer
-            passphrase.
+            {importKind === 'EXTERNAL'
+              ? 'Paste Chrome/Edge/1Password CSV or Bitwarden JSON offline. Nothing leaves your phone.'
+              : 'Paste the ZeroKeep backup JSON from your previous phone and enter its transfer passphrase.'}
           </Text>
 
           <SecondaryButton
             icon="clipboard-outline"
-            label="Paste Backup from Clipboard"
+            label={
+              importKind === 'EXTERNAL'
+                ? 'Paste CSV / JSON from Clipboard'
+                : 'Paste Backup from Clipboard'
+            }
             onPress={handlePasteFromClipboard}
           />
 
           <VaultTextField
-            label="Backup Data (JSON)"
+            label={importKind === 'EXTERNAL' ? 'CSV or Bitwarden JSON' : 'Backup Data (JSON)'}
             icon="code-slash-outline"
-            placeholder='{"app":"ZeroKeep","format":"zerokeep-backup-v1",...}'
+            placeholder={
+              importKind === 'EXTERNAL'
+                ? 'name,url,username,password\nGitHub,https://github.com,...'
+                : '{"app":"ZeroKeep","format":"zerokeep-backup-v1",...}'
+            }
             value={importJson}
             onChangeText={setImportJson}
             multiline
           />
 
-          <VaultTextField
-            label="Transfer Passphrase"
-            icon="key-outline"
-            placeholder="Passphrase used during export"
-            value={passphrase}
-            onChangeText={setPassphrase}
-            secureTextEntry
-            returnKeyType="done"
-            onSubmitEditing={handleImportSubmit}
-          />
+          {importKind === 'EXTERNAL' ? (
+            <VaultTextField
+              label="Target Section Name (Optional)"
+              icon="folder-open-outline"
+              placeholder="e.g. Imported Passwords (leave blank for Root)"
+              value={externalSectionName}
+              onChangeText={setExternalSectionName}
+              autoCapitalize="words"
+            />
+          ) : (
+            <VaultTextField
+              label="Transfer Passphrase"
+              icon="key-outline"
+              placeholder="Passphrase used during export"
+              value={passphrase}
+              onChangeText={setPassphrase}
+              secureTextEntry
+              returnKeyType="done"
+              onSubmitEditing={handleImportSubmit}
+            />
+          )}
 
           <PrimaryGradientButton
-            label="Decrypt & Import Secrets"
-            loadingLabel="Decrypting & Importing..."
+            label={
+              importKind === 'EXTERNAL'
+                ? 'Encrypt & Import Offline'
+                : 'Decrypt & Import Secrets'
+            }
+            loadingLabel={importKind === 'EXTERNAL' ? 'Importing & Encrypting...' : 'Decrypting & Importing...'}
             icon="cloud-download-outline"
             loading={busy}
             onPress={handleImportSubmit}

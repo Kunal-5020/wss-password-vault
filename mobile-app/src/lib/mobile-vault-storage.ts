@@ -162,7 +162,7 @@ export async function setupLocalVault(params: {
     lockMode: params.lockMode,
     biometricsEnabled:
       params.lockMode === 'DEVICE' || Boolean(params.biometricsEnabled),
-    alwaysLock: params.lockMode !== 'NONE',
+    alwaysLock: false,
     failedAttempts: 0,
     createdAt: new Date().toISOString(),
   };
@@ -264,7 +264,7 @@ export async function updateAppLockSettings(params: {
     alwaysLock:
       params.lockMode === 'NONE'
         ? false
-        : (params.alwaysLock ?? (existing.lockMode === 'NONE' ? true : existing.alwaysLock)),
+        : (params.alwaysLock ?? existing.alwaysLock ?? false),
     failedAttempts: 0,
   };
   await saveLocalProfile(next);
@@ -533,13 +533,39 @@ export async function deleteVaultSection(
     .map((s) => (s.parentId === id ? { ...s, parentId: fallbackParentId } : s));
   await persistVaultSections(session, nextSections);
 
-  // Move any items inside the deleted section up to fallbackParentId (or root)
-  const items = await loadMobileItems(session);
-  for (const item of items) {
-    if (item.sectionId === id) {
-      const { id: itemId, updatedAt: _at, ...rest } = item;
-      await updateMobileItem(session, itemId, { ...rest, sectionId: fallbackParentId });
+  // Move any items inside the deleted section up to fallbackParentId (or root) in a single write
+  const blobs = await readLocalBlobs();
+  const now = new Date().toISOString();
+  let changed = false;
+  const nextBlobs: EncryptedBlob[] = [];
+  for (const b of blobs) {
+    try {
+      const payload = await decryptMobilePayload(
+        session.encryptionKey,
+        b.ciphertextB64,
+        b.ivB64,
+      );
+      if (payload.sectionId === id) {
+        changed = true;
+        const enc = await encryptMobilePayload(session.encryptionKey, {
+          ...payload,
+          sectionId: fallbackParentId,
+        });
+        nextBlobs.push({
+          ...b,
+          ...enc,
+          version: (b.version ?? 1) + 1,
+          updatedAt: now,
+        });
+      } else {
+        nextBlobs.push(b);
+      }
+    } catch {
+      nextBlobs.push(b);
     }
+  }
+  if (changed) {
+    await writeLocalBlobs(nextBlobs);
   }
 }
 
